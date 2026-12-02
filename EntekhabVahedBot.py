@@ -9,7 +9,7 @@
 
 اجرا:
     ollama serve                     # فقط برای حالت مدل
-    ollama pull qwen2.5:7b
+    ollama pull inkling-2-mini
     TELEGRAM_BOT_TOKEN=... python EntekhabVahedBot.py
 """
 
@@ -201,6 +201,9 @@ def quota_exhausted_text(user_id, kind: str) -> str:
         f"این سهمیه {quota.reset_text()} باز می‌شود.",
     ]
     other = "api" if kind == "deep" else "deep"
+    # در حالت کاملاً محلی نباید کاربر را به API ناموجود ارجاع بدهیم.
+    if other == "api" and not can_offer_api():
+        return "\n".join(lines)
     left = QUOTA.remaining(user_id, other)
     if left > 0:
         lines.append(
@@ -356,7 +359,7 @@ async def _edit_or_split(query, text: str) -> None:
 PROGRESS_TEXT = {
     "deep": (
         "🧠 در حال تحلیل متن کامل با مدل «{model}»…\n"
-        "این کار روی CPU بین ۳ تا ۶ دقیقه طول می‌کشد. لازم نیست کاری کنی؛ "
+        "این کار ممکن است چند دقیقه طول بکشد. لازم نیست کاری کنی؛ "
         "نتیجه همین‌جا جایگزین می‌شود."
     ),
     "api": ("⚡ در حال تحلیل با API «{model}»…\nمعمولاً کمتر از ۳۰ ثانیه طول می‌کشد."),
@@ -434,7 +437,6 @@ async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind
 
     placeholder = await update.message.reply_text(
         PROGRESS_TEXT[kind].format(model=deep.provider_label(kind))
-        + ("\n(۳ تا ۶ دقیقه)" if kind == "deep" else "")
     )
     text = await run_deep(STORE, question, provider=kind, user_id=user_id)
     chunks = split_message(text) or [FALLBACK_MESSAGE]

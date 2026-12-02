@@ -35,6 +35,9 @@ API_TIMEOUT = int(os.getenv("API_TIMEOUT", "120"))
 API_MAX_TOKENS = int(os.getenv("API_MAX_TOKENS", "700"))
 APP_URL = os.getenv("APP_URL", "https://github.com")
 APP_NAME = os.getenv("APP_NAME", "Amoozesh-Bot")
+# ربات به‌صورت پیش‌فرض کاملاً محلی است. این کلید فقط برای سازگاری با ابزارهای
+# قدیمی و تست واحد کلاینت است؛ workflow ربات هرگز آن را فعال نمی‌کند.
+CLOUD_API_ENABLED = os.getenv("ENABLE_CLOUD_API", "0") == "1"
 
 LAST_STATS: dict = {}
 LAST_ERROR = ""
@@ -45,8 +48,11 @@ class APIError(RuntimeError):
 
 
 def enabled() -> bool:
-    """API فقط وقتی فعال است که کلید داشته باشیم."""
-    return bool(API_KEY)
+    """مسیر ابری فقط با فعال‌سازی صریح و داشتن کلید روشن می‌شود.
+
+    ربات و workflow آن هر دو محلی‌اند؛ مقدار پیش‌فرض همیشه False است.
+    """
+    return CLOUD_API_ENABLED and bool(API_KEY)
 
 
 def model_label() -> str:

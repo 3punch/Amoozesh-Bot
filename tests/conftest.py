@@ -14,6 +14,7 @@ os.environ["TELEGRAM_BOT_TOKEN"] = "test_token_123:ABC"
 os.environ["GITHUB_TOKEN"] = ""
 os.environ["GITHUB_REPOSITORY"] = ""
 os.environ["API_KEY"] = ""
+os.environ["ENABLE_CLOUD_API"] = "0"
 
 
 @pytest.fixture

@@ -890,15 +890,15 @@ def test_deep_end_to_end():
             off_text[:60],
         )
 
-        # ۸) مدل خاموش ولی API روشن ⇒ فقط دکمه‌ی ⚡ (بدون مدل هم API کار می‌کند)
+        # ۸) حتی با وجود کلید، مسیر ابری پیش‌فرض فعال نمی‌شود (ربات کاملاً محلی است)
         api_llm.API_KEY = "test-key"
         msg_api_only = KeyedMessage("استاد ابوالقاسمی")
         asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg_api_only), ctx))
         only = msg_api_only.placeholders[-1].kwargs.get("reply_markup")
         rows = only.inline_keyboard if only else []
         check(
-            "مدل خاموش + API روشن ⇒ فقط دکمه‌ی API",
-            len(rows) == 1 and rows[0][0].callback_data.startswith("api:"),
+            "با وجود کلید، دکمه‌ی API در حالت محلی نمایش داده نمی‌شود",
+            not api_llm.enabled() and rows == [],
             str([[b.text for b in row] for row in rows]),
         )
         api_llm.API_KEY = ""
@@ -914,28 +914,33 @@ def test_deep_end_to_end():
 
 
 def test_workflows():
-    print("\n[۵] گردش‌کارهای Actions (بدون دانلود تکراری مدل)")
+    print("\n[۵] گردش‌کارهای Actions (مدل محلی روی self-hosted runner)")
     import pathlib
 
     yml = pathlib.Path(".github/workflows/bot.yml").read_text(encoding="utf-8")
-    check("کش مدل با کلید ثابت تعریف شده", "steps.model_key.outputs.key" in yml)
+    check("ربات روی runner محلی اجرا می‌شود", "runs-on: [self-hosted, amoozesh-bot]" in yml)
+    check("مدل پیش‌فرض Inkling 2 Mini است", "MODEL_NAME: inkling-2-mini" in yml)
+    check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)
+    check("مدل از کش محدود GitHub بازیابی نمی‌شود", "actions/cache" not in yml)
     check(
-        "کش قدیمی هم بازیابی می‌شود (بدون دانلود دوباره)", "restore-keys" in yml and "ollama-" in yml
+        "آماده‌سازی مدل از اسکریپت دائمی runner استفاده می‌کند",
+        "bash scripts/ensure_ollama_model.sh" in yml,
     )
-    check("پیش از دانلود، وجود مدل بررسی می‌شود", 'grep -qx "$MODEL_NAME"' in yml)
+
+    helper = pathlib.Path("scripts/ensure_ollama_model.sh").read_text(encoding="utf-8")
+    check("پیش از دانلود، وجود مدل بررسی می‌شود", 'ollama show "$MODEL_NAME"' in helper)
     check(
-        "شکست مدل، job را نمی‌کشد (ربات در حالت سریع بالا می‌آید)",
-        yml.count("continue-on-error: true") >= 2,
+        "حافظه و دیسک runner بررسی می‌شوند", "MIN_MEMORY_GIB" in helper and "MIN_DISK_GIB" in helper
     )
-    check("کش مدل از کلیدهای ساده‌ی تازه استفاده می‌کند", "-v3" in yml)
-    check(
-        "نصب مدل فقط وقتی حالت مدل روشن است",
-        "env.MODEL_SUMMARY == '1' || env.DEEP_MODE == '1'" in yml,
-    )
+    check("مدل فقط یک‌بار دانلود می‌شود", 'ollama pull "$MODEL_NAME"' in helper)
 
     for name in ("model-check.yml", "deep-check.yml"):
         text = pathlib.Path(f".github/workflows/{name}").read_text(encoding="utf-8")
-        check(f"{name}: دانلود فقط در صورت نبودن مدل", 'grep -qx "$MODEL_NAME"' in text)
+        check(
+            f"{name}: مدل محلی روی runner اجرا می‌شود",
+            "runs-on: [self-hosted, amoozesh-bot]" in text
+            and "bash scripts/ensure_ollama_model.sh" in text,
+        )
 
 
 # ---------------------------------------------------------------- 3.8) سهمیه و API
@@ -993,13 +998,20 @@ def test_api_provider():
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    old = (api_llm.API_BASE_URL, api_llm.API_KEY, api_llm.API_MODEL)
+    old = (
+        api_llm.API_BASE_URL,
+        api_llm.API_KEY,
+        api_llm.API_MODEL,
+        api_llm.CLOUD_API_ENABLED,
+    )
     api_llm.API_BASE_URL = f"http://127.0.0.1:{port}"
     api_llm.API_KEY = "test-key"
     api_llm.API_MODEL = "test/model-1"
     try:
         check("شناسه‌ی پیش‌فرض OpenRouter معتبر است", "qwen-2.5-72b-instruct" in old[2])
-        check("با کلید، API فعال است", api_llm.enabled())
+        check("پیش‌فرض محلی: کلید به‌تنهایی API را فعال نمی‌کند", not api_llm.enabled())
+        api_llm.CLOUD_API_ENABLED = True
+        check("با فعال‌سازی صریح و کلید، API برای تست فعال است", api_llm.enabled())
 
         text = api_llm.generate([{"role": "user", "content": "سلام"}])
         check("پاسخ API دریافت شد", "غلامیان" in text, text[:60])
@@ -1061,7 +1073,12 @@ def test_api_provider():
         )
         FakeOpenAI.mode = "ok"
     finally:
-        api_llm.API_BASE_URL, api_llm.API_KEY, api_llm.API_MODEL = old
+        (
+            api_llm.API_BASE_URL,
+            api_llm.API_KEY,
+            api_llm.API_MODEL,
+            api_llm.CLOUD_API_ENABLED,
+        ) = old
         server.shutdown()
 
 
@@ -1167,14 +1184,27 @@ def test_rate_limits_in_bot():
     with tempfile.TemporaryDirectory() as tmp:
         old_quota = bot.QUOTA
         old_api_key = api_llm.API_KEY
+        old_cloud_enabled = api_llm.CLOUD_API_ENABLED
         old_model_ready = bot.MODEL_READY
         bot.QUOTA = quota.QuotaStore(path=os.path.join(tmp, "quotas.json"), persist_remote=False)
         api_llm.API_KEY = "test-key"
         bot.MODEL_READY = True
         try:
+            # حالت پیش‌فرض ربات کاملاً محلی است؛ حتی با وجود کلید، API دیده نمی‌شود.
+            api_llm.CLOUD_API_ENABLED = False
+            local_markup = bot.deep_keyboard("غلامیان یا تهرانیان؟", 77)
+            local_rows = local_markup.inline_keyboard if local_markup else []
+            check(
+                "پیش‌فرض: فقط دکمه‌ی مدل محلی ساخته می‌شود",
+                len(local_rows) == 1 and local_rows[0][0].callback_data.startswith("deep:"),
+                str(local_markup),
+            )
+
+            # مسیر قدیمی API فقط با فعال‌سازی صریح تست می‌شود.
+            api_llm.CLOUD_API_ENABLED = True
             markup = bot.deep_keyboard("غلامیان یا تهرانیان؟", 77)
             check(
-                "دو دکمه ساخته شد (مدل + API)",
+                "با فعال‌سازی صریح، دو دکمه ساخته شد (مدل + API)",
                 markup and len(markup.inline_keyboard) == 2,
                 str(markup),
             )
@@ -1271,6 +1301,7 @@ def test_rate_limits_in_bot():
         finally:
             bot.QUOTA = old_quota
             api_llm.API_KEY = old_api_key
+            api_llm.CLOUD_API_ENABLED = old_cloud_enabled
             bot.MODEL_READY = old_model_ready
 
 

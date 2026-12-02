@@ -1,23 +1,11 @@
 name: Test Model Quality
 
-# تست کیفیت مدل بدون تلگرام.
+# تست کیفیت مدل محلی بدون تلگرام، روی self-hosted runner.
 # Actions → Test Model Quality → Run workflow
-# در کادر «question» هر سوالی می‌توانی بنویسی و پاسخ واقعی gemma3:4b را
+# در کادر «question» هر سوالی می‌توانی بنویسی و پاسخ واقعی Inkling 2 Mini را
 # همراه با زمینه‌ای که به مدل رسیده، در لاگ همین job می‌بینی.
 
 on:
-  # با هر تغییر در داده‌ها یا پرامپت، یک بار کیفیت مدل تست می‌شود
-  push:
-    paths:
-      - 'ask.py'
-      - 'retrieval.py'
-      - 'prompts.py'
-      - 'llm.py'
-      - 'fallback.py'
-      - 'professors.txt'
-      - 'courses.xlsx'
-      - 'knowledge_base.txt'
-      - '.github/workflows/model-check.yml'
   workflow_dispatch:
     inputs:
       question:
@@ -27,7 +15,7 @@ on:
       model:
         description: 'نام مدل در Ollama'
         required: false
-        default: 'qwen2.5:7b'
+        default: 'inkling-2-mini'
       deep:
         description: 'حالت «تحلیل با مدل» را هم تست کن (کندتر است)'
         type: boolean
@@ -39,18 +27,22 @@ permissions:
 
 jobs:
   ask:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+    runs-on: [self-hosted, amoozesh-bot]
+    timeout-minutes: 60
     env:
-      MODEL_NAME: ${{ inputs.model || 'qwen2.5:7b' }}
+      MODEL_NAME: ${{ inputs.model || 'inkling-2-mini' }}
       OLLAMA_HOST: http://127.0.0.1:11434
+      NUM_CTX: "8192"
+      MAX_TOKENS: "512"
+      LLM_TIMEOUT: "600"
+      DEEP_TIMEOUT: "900"
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.11'
           cache: pip
 
       - name: Install Python Dependencies
@@ -58,32 +50,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Cache Ollama models
-        uses: actions/cache@v4
-        with:
-          path: ~/.ollama/models
-          key: ollama-${{ env.MODEL_NAME }}-v3
-          restore-keys: |
-            ollama-
-
-      - name: Install and start Ollama
-        run: |
-          set -euo pipefail
-          : "${MODEL_NAME:?MODEL_NAME خالی است}"
-          echo "مدل: $MODEL_NAME"
-          curl -fsSL --retry 3 https://ollama.com/install.sh | sh
-          nohup ollama serve > /tmp/ollama.log 2>&1 &
-          for i in $(seq 1 60); do
-            curl -fsS "$OLLAMA_HOST/api/tags" > /dev/null && break
-            sleep 2
-          done
-          if ollama list | awk '{print $1}' | grep -qx "$MODEL_NAME"; then
-            echo "✅ مدل از کش موجود است؛ دانلودی لازم نیست."
-          else
-            echo "⬇️ مدل در کش نبود؛ دانلود…"
-            ollama pull "$MODEL_NAME"
-          fi
-          ollama list
+      - name: Ensure local model is available
+        run: bash scripts/ensure_ollama_model.sh
 
       - name: Ask the model
         env:
@@ -97,6 +65,7 @@ jobs:
             echo "# گزارش کیفیت مدل"
             echo
             echo "- مدل: \`$MODEL_NAME\`"
+            echo "- اجرا: محلی روی self-hosted runner"
             echo "- زمان: $(date -u '+%Y-%m-%d %H:%M UTC')"
             echo "- کامیت: \`${GITHUB_SHA:0:7}\`"
             echo
@@ -164,4 +133,4 @@ jobs:
 
       - name: Show Ollama log
         if: always()
-        run: tail -30 /tmp/ollama.log || true
+        run: tail -30 /tmp/amoozesh-ollama.log 2>/dev/null || true
