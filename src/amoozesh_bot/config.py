@@ -117,7 +117,7 @@ def load_settings() -> BotSettings:
             max_message_len=int(os.getenv("MAX_MESSAGE_LEN", "4000")),
         ),
         llm=LLMProviderSettings(
-            model_name=os.getenv("MODEL_NAME", "qwen2.5:7b"),
+            model_name=os.getenv("MODEL_NAME", "inkling-2-mini"),
             ollama_host=os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"),
             num_ctx=int(os.getenv("NUM_CTX", "8192")),
             max_tokens=int(os.getenv("MAX_TOKENS", "320")),

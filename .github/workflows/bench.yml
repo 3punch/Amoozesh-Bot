@@ -1,8 +1,11 @@
 name: Benchmark Models
 
-# مقایسه‌ی چند مدل Ollama روی سوال‌های واقعی پروژه، با ثبت زمان و کیفیت.
-# Actions → Benchmark Models → Run workflow  (لیست مدل‌ها را با کاما بده)
-# گزارش در reports/model-bench.md کامیت می‌شود.
+# مقایسه‌ی مدل‌های Ollama روی سوال‌های واقعی پروژه، با ثبت زمان و کیفیت.
+# Actions → Benchmark Models → Run workflow (لیست مدل‌ها را با کاما بده)
+# گزارش به‌صورت artifact ذخیره می‌شود.
+#
+# این workflow روی self-hosted runner اجرا می‌شود؛ مدل‌ها در پوشه‌ی دائمی
+# Ollama روی همان runner می‌مانند و کش محدود GitHub Actions استفاده نمی‌شود.
 
 on:
   workflow_dispatch:
@@ -10,25 +13,21 @@ on:
       models:
         description: 'مدل‌ها با کاما جدا شوند'
         required: false
-        default: 'qwen3:4b,qwen3:8b,qwen2.5:7b'
-  push:
-    paths:
-      - 'bench.py'
-      - '.github/workflows/bench.yml'
+        default: 'inkling-2-mini'
 
 permissions:
   contents: read
 
 jobs:
   bench:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    runs-on: [self-hosted, amoozesh-bot]
+    timeout-minutes: 180
     env:
       OLLAMA_HOST: http://127.0.0.1:11434
       OLLAMA_KEEP_ALIVE: 30m
       THINK: "0"
-      NUM_CTX: "4096"
-      MAX_TOKENS: "160"
+      NUM_CTX: "8192"
+      MAX_TOKENS: "512"
       MAX_CONTEXT_CHARS: "6000"
 
     steps:
@@ -36,7 +35,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.11'
           cache: pip
 
       - name: Install Python Dependencies
@@ -44,28 +43,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Cache Ollama models
-        uses: actions/cache@v4
-        with:
-          path: ~/.ollama/models
-          key: ollama-bench-${{ github.run_id }}
-          restore-keys: |
-            ollama-bench-
-            ollama-models-
-
-      - name: Install and start Ollama
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 https://ollama.com/install.sh | sh
-          nohup ollama serve > /tmp/ollama.log 2>&1 &
-          for i in $(seq 1 60); do
-            curl -fsS "$OLLAMA_HOST/api/tags" > /dev/null && break
-            sleep 2
-          done
+      - name: Install and start Ollama if needed
+        run: bash scripts/ensure_ollama_model.sh
+        env:
+          MODEL_NAME: inkling-2-mini
 
       - name: Run benchmark
         env:
-          MODELS: ${{ inputs.models || 'qwen3:4b,qwen3:8b,qwen2.5:7b' }}
+          MODELS: ${{ inputs.models || 'inkling-2-mini' }}
         run: |
           IFS=',' read -ra list <<< "$MODELS"
           python bench.py --models "${list[@]}" --report reports/model-bench.md
@@ -81,4 +66,4 @@ jobs:
 
       - name: Show Ollama log
         if: always()
-        run: tail -40 /tmp/ollama.log || true
+        run: tail -40 /tmp/amoozesh-ollama.log 2>/dev/null || true
