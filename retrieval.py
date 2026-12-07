@@ -447,6 +447,38 @@ class DataStore:
 
     # ---------- بررسی قطعی مجاز بودن درس (بدون اتکا به مدل)
 
+    def _canonical_course_name(self, course: str) -> str:
+        """املای نام درس را با جدول دروس یکی می‌کند.
+
+        نام یک درس در `knowledge_base.txt` و `courses.xlsx` همیشه یکسان نوشته
+        نمی‌شود («ساختمان داده و الگوریتم ها» در برابر «ساختمان داده ها و
+        الگوریتم ها»). بی‌یکسان‌شدن نام یعنی قانون محدودیت ورودی بی‌صدا کنار
+        گذاشته می‌شود و ربات برای همه‌ی ورودی‌ها «مجاز است» می‌گوید.
+        """
+        if not course or self.courses is None:
+            return course
+        table_names = {
+            normalize(str(name)) for name in self.courses.get("نام درس", []) if str(name).strip()
+        }
+        if course in table_names:
+            return course
+        tokens = set(course.split())
+        if not tokens:
+            return course
+        candidates = [
+            (len(name_tokens - tokens), name)
+            for name in table_names
+            if (name_tokens := set(name.split())) and tokens <= name_tokens
+        ]
+        if not candidates:
+            return course
+        candidates.sort()
+        extra, best = candidates[0]
+        # دو نام هم‌فاصله ⇒ حدس نمی‌زنیم؛ همان املای دانش‌نامه می‌ماند
+        if len(candidates) > 1 and candidates[1][0] == extra:
+            return course
+        return best
+
     def _parse_rules(self) -> None:
         """نقشه‌ی «نام درس ← سال‌هایی که درس فقط برای آن‌ها مجاز است»."""
         self.entry_rules: dict[str, set[str]] = {}
@@ -470,7 +502,7 @@ class DataStore:
             if not (current_year and " - " in line):
                 continue
             parts = [part.strip() for part in line.split(" - ", 2)]
-            course = normalize(parts[0])
+            course = self._canonical_course_name(normalize(parts[0]))
             if not course:
                 continue
             self.entry_rules.setdefault(course, set()).add(current_year)
@@ -566,17 +598,32 @@ class DataStore:
             else:
                 blocked_rows.append(row)
 
-        if allowed and blocked_rows:
+        # سال‌های محدودیت: قانون درس، وگرنه سال‌های خودِ ارائه‌های بسته
+        restricted = sorted(
+            course_rules
+            or {
+                year
+                for row in blocked_rows
+                for year in (self._rule_years_for_row(best, row) or self._row_years(row))
+            }
+        )
+
+        if allowed and blocked_rows and not allowed_rows:
+            # درس در کل آزاد است، ولی برای این ورودی هیچ ارائه‌ای باز نمانده
+            allowed = False
+            reason = "همه‌ی ارائه‌های این درس برای این ورودی بسته است و ارائه‌ی بازی ثبت نشده."
+        elif allowed and blocked_rows:
             labels = []
             for row in allowed_rows[:2]:
                 professor = str(row.get("استاد", "")).strip()
                 when = short_schedule(row.get("زمان‌بندی تشکیل کلاس"))
                 labels.append(f"{professor} ({when})" if when else professor)
-            reason = (
-                f"فقط در ارائه‌ی {'، '.join(labels)}؛ "
-                f"بقیه‌ی ارائه‌های این درس ویژه‌ی ورودی "
-                f"{fa_digits('، '.join(course_rules))} است."
+            tail = (
+                f"بقیه‌ی ارائه‌های این درس ویژه‌ی ورودی {fa_digits('، '.join(restricted))} است."
+                if restricted
+                else "بقیه‌ی ارائه‌های این درس برای این ورودی باز نیست."
             )
+            reason = f"فقط در ارائه‌ی {'، '.join(labels)}؛ {tail}"
         elif allowed:
             if course_rules:
                 reason = f"این درس ویژه‌ی ورودی {fa_digits('، '.join(course_rules))} ارائه شده است."

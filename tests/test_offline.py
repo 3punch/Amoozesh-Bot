@@ -130,6 +130,26 @@ def test_retrieval():
                 "حکم قطعی اول زمینه است", ctx.startswith("### پاسخ قطعی") and st["verdict"] == got
             )
 
+    print("\n  [رگرسیون: نام درس در دانش‌نامه با جدول دروس یکی نیست]")
+    for year, want in (("۱۴۰۳", "مجاز نیست"), ("۱۴۰۴", "مجاز است")):
+        got_table = store.check_eligibility(
+            f"ساختمان داده ها و الگوریتم ها برای ورودی {year} مجازه؟"
+        )
+        got_kb = store.check_eligibility(f"ساختمان داده و الگوریتم ها برای ورودی {year} مجازه؟")
+        check(f"املای جدول دروس ({year}) → {want}", want in got_table, got_table)
+        check(
+            f"هر دو املا یک حکم می‌دهند ({year})",
+            (want in got_table) == (want in got_kb),
+            got_kb,
+        )
+
+    # بدون قانون سراسری درس، سال محدودیت باید از خودِ ارائه‌های بسته خوانده شود
+    probe = DataStore(".")
+    probe.entry_rules.pop("ساختمان داده ها و الگوریتم ها", None)
+    probe_info = probe.eligibility_info("ساختمان داده ها و الگوریتم ها برای ورودی ۱۴۰۲ مجازه؟")
+    probe_reason = (probe_info or {}).get("reason", "")
+    check("دلیل محدودیت ردیفی سال دارد", "۱۴۰۴" in probe_reason, probe_reason or "خالی")
+
     print("  ℹ️  میانگین اندازه‌ی زمینه:", end=" ")
     sizes = [store.build_context(q)[1]["tokens"] for q, _, _ in cases]
     print(f"~{sum(sizes) // len(sizes)} توکن (سقف پنجره ۸۱۹۲)")
