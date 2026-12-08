@@ -934,17 +934,25 @@ def test_deep_end_to_end():
 
 
 def test_workflows():
-    print("\n[۵] گردش‌کارهای Actions (مدل محلی روی self-hosted runner)")
+    print("\n[۵] گردش‌کارهای Actions (ربات همیشه بالا، مدل محلی اختیاری)")
     import pathlib
 
     yml = pathlib.Path(".github/workflows/bot.yml").read_text(encoding="utf-8")
-    check("ربات روی runner محلی اجرا می‌شود", "runs-on: [self-hosted, amoozesh-bot]" in yml)
+    check("ربات روی runner مهمان GitHub اجرا می‌شود", "runs-on: ubuntu-latest" in yml)
+    check(
+        "اجرای ربات به runner شخصی گره نخورده است",
+        "runs-on: [self-hosted, amoozesh-bot]" not in yml,
+    )
     check("مدل پیش‌فرض Inkling 2 Mini است", "MODEL_NAME: inkling-2-mini" in yml)
     check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)
     check("مدل از کش محدود GitHub بازیابی نمی‌شود", "actions/cache" not in yml)
     check(
         "آماده‌سازی مدل از اسکریپت دائمی runner استفاده می‌کند",
         "bash scripts/ensure_ollama_model.sh" in yml,
+    )
+    check(
+        "مرحله‌ی مدل اختیاری است و نبودش ربات را متوقف نمی‌کند",
+        "if: vars.LOCAL_MODEL == '1'" in yml and "continue-on-error: true" in yml,
     )
 
     helper = pathlib.Path("scripts/ensure_ollama_model.sh").read_text(encoding="utf-8")
