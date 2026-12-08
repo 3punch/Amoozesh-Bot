@@ -1,18 +1,13 @@
 name: Run Telegram Bot 24/7
 
-# ربات روی self-hosted runner اجرا می‌شود و مدل Inkling 2 Mini کاملاً محلی است:
-#   runner شخصی → Ollama محلی → Inkling 2 Mini → ربات تلگرام
+# ربات روی runner مهمان GitHub (ubuntu-latest) اجرا می‌شود تا همیشه در دسترس باشد؛
+# پاسخ سریع از داده‌های قطعی هیچ نیازی به مدل و Ollama ندارد.
 #
-# runner معمولی GitHub (ubuntu-latest) برای این مدل مناسب نیست: ۱۶ گیگابایت RAM
-# و ۱۴ گیگابایت دیسک دارد، درحالی‌که Inkling 2 Mini به حدود ۲۰ گیگابایت دیسک و
-# حداقل ۳۲ گیگابایت RAM/VRAM نیاز دارد. بنابراین مدل فقط روی runner شخصی اجرا
-# می‌شود و هیچ درخواستی به API ابری فرستاده نمی‌شود.
-#
-# پیش‌نیاز runner:
-#   • برچسب amoozesh-bot
-#   • Ollama نصب و در صورت امکان به‌صورت سرویس فعال
-#   • حداقل ۳۲ گیگابایت RAM/VRAM و ۲۲ گیگابایت فضای آزاد برای دانلود اول
-#   • مخزن ترجیحاً private باشد؛ self-hosted runner را روی repo عمومی باز نگذارید.
+# مدل محلی Inkling 2 Mini حدود ۲۰ گیگابایت دیسک و حداقل ۳۲ گیگابایت RAM/VRAM
+# می‌خواهد و روی runner مهمان GitHub جا نمی‌شود؛ پس مرحله‌ی مدل اختیاری است و فقط
+# با متغیر مخزن LOCAL_MODEL=1 اجرا می‌شود (همراه با برگرداندن runs-on به
+# [self-hosted, amoozesh-bot] روی ماشین شخصی). نبودن مدل ربات را متوقف نمی‌کند:
+# پاسخ‌های سریع کار می‌کنند و /deep همان پاسخ داده را با یادآوری نبود مدل می‌دهد.
 #
 # cron هر ۵ ساعت یک run در صف می‌گذارد؛ با concurrency (بدون cancel) همیشه
 # دقیقاً یک نمونه در حال اجراست و نمونه‌ی بعدی بلافاصله جایش را می‌گیرد.
@@ -35,8 +30,8 @@ permissions:
 
 jobs:
   run-bot:
-    runs-on: [self-hosted, amoozesh-bot]
-    timeout-minutes: 350
+    runs-on: ubuntu-latest
+    timeout-minutes: 350          # سقف Actions برای هر job = ۳۶۰ دقیقه
     env:
       # مدل باز locally؛ بدون API_KEY و بدون مسیر ابری.
       MODEL_NAME: inkling-2-mini
@@ -124,9 +119,12 @@ jobs:
             gh issue close "$num"
           fi
 
-      # مدل در پوشه‌ی دائمی Ollama روی runner می‌ماند؛ فقط بار اول دانلود می‌شود.
-      # اگر runner حافظه/دیسک کافی نداشته باشد، job با پیام روشن متوقف می‌شود.
-      - name: Ensure local Inkling 2 Mini is available
+      # مدل در پوشه‌ی دائمی Ollama روی runner شخصی می‌ماند و فقط بار اول دانلود
+      # می‌شود. روی runner مهمان GitHub به‌طور پیش‌فرض رد می‌شود؛ نبود مدل نباید
+      # ربات را از کار بیندازد، پس خطای این مرحله هم job را نمی‌شکند.
+      - name: Ensure local model is available (optional)
+        if: vars.LOCAL_MODEL == '1'
+        continue-on-error: true
         run: bash scripts/ensure_ollama_model.sh
 
       - name: Check token secret
