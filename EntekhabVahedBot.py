@@ -59,6 +59,18 @@ MODEL_SUMMARY = os.getenv("MODEL_SUMMARY", "0") == "1"
 DEEP_ENABLED = os.getenv("DEEP_MODE", "1") == "1"
 # آیا مدل واقعاً در دسترس است؟ (در on_startup بررسی می‌شود)
 MODEL_READY = False
+# پیام‌هایی که در زمان خاموشی ربات در صف تلگرام مانده‌اند دور ریخته نمی‌شوند
+# (drop_pending_updates=False)؛ ربات تازه‌بالاآمده آن‌ها را می‌گیرد و پاسخ می‌دهد.
+# فقط پیام خیلی قدیمی (که کاربر دیگر منتظر پاسخش نیست) با متن جایگزین جواب می‌گیرد.
+DROP_PENDING = os.getenv("DROP_PENDING_UPDATES", "0") == "1"
+REPLACEMENT_TEXT = os.getenv(
+    "REPLACEMENT_TEXT",
+    "پیامت رسید 🙏 ربات لحظه‌ای تازه راه‌اندازی شد و پیام‌های صف را تازه می‌گیرد. "
+    "لطفاً پرسش را یک بار دیگر بفرست تا همان موقع جواب بدهم.",
+)
+REPLACEMENT_AFTER_SECONDS = int(os.getenv("REPLACEMENT_AFTER_SECONDS", "600") or 600)
+PENDING_BASELINE: int | None = None  # آخرین update_id دیده‌شده پیش از شروع polling
+BASELINE_PENDING_THRESHOLD = int(os.getenv("BASELINE_PENDING_THRESHOLD", "20") or 20)
 
 DEEP_BUTTON = "🧠 تحلیل مدل"
 API_BUTTON = "⚡ تحلیل با API"
@@ -186,6 +198,63 @@ async def _reply_safely(message, text: str, reply_markup=None) -> None:
         log.exception("ارسال پیام جایگزین هم ناموفق بود.")
 
 
+def is_replacement_update(update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """پیامی که در زمان خاموشی مانده و حالا تازه تحویل شده؟
+
+    Baseline هنگام شروع مشخص می‌شود: هر آپدیتی با شناسه‌ی کمتر از آن، پیش از
+    بالا آمدن این نمونه در صف تلگرام منتظر بوده است. اگر پیام بیش از
+    REPLACEMENT_AFTER_SECONDS عمر داشته باشد، کاربر دیگر آن را دور پاسخ تازه
+    نمی‌بیند؛ به‌جایش متن جایگزین می‌گیرد و خودش دوباره می‌فرستد.
+    """
+    update_id = getattr(update, "update_id", None)
+    if update_id is None:
+        return False
+    if PENDING_BASELINE is not None and update_id >= PENDING_BASELINE:
+        return False
+    msg = getattr(update, "message", None)
+    date = getattr(msg, "date", None) if msg is not None else None
+    if date is None:
+        return False
+    try:
+        age = time.time() - date.timestamp()
+    except (AttributeError, OSError, OverflowError, ValueError):
+        return False
+    return age >= REPLACEMENT_AFTER_SECONDS
+
+
+async def _maybe_replacement(update, context) -> bool:
+    """اگر پیام کهنه‌ی صف است، متن جایگزین بفرست و True برگردان."""
+    if not is_replacement_update(update, context):
+        return False
+    log.info(
+        "پیام کهنه‌ی صف (update_id=%s) با متن جایگزین پاسخ داده شد.",
+        getattr(update, "update_id", ""),
+    )
+    await _reply_safely(update.message, REPLACEMENT_TEXT)
+    return True
+
+
+async def on_error(update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """هیچ خطای هندلری کاربر را بی‌پاسخ نمی‌گذارد.
+
+    خطا ثبت می‌شود و یک پیام کوتاه جایگزین به همان چت می‌رسد؛ خود هندلر خطا
+    هم هرگز استثنا پرتاب نمی‌کند تا polling از کار نیفتد.
+    """
+    try:
+        error = getattr(context, "error", None)
+        log.error("خطای پردازش پیام: %s", error, exc_info=error)
+        target = None
+        if update is not None:
+            target = getattr(update, "effective_message", None) or getattr(update, "message", None)
+            callback = getattr(update, "callback_query", None)
+            if target is None and callback is not None:
+                target = getattr(callback, "message", None)
+        if target is not None:
+            await _reply_safely(target, FALLBACK_MESSAGE)
+    except Exception:  # خطای خطایاب نباید ربات را بخوابد
+        log.exception("ارسال پاسخ جایگزین هنگام خطا هم ناموفق بود.")
+
+
 def _looks_useful(text: str) -> bool:
     """جمع‌بندی مدل ارزش نمایش دارد؟ (خالی، خیلی کوتاه یا فقط تکرار سوال نه)"""
     clean = text.strip()
@@ -209,6 +278,8 @@ def is_addressed_to_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> b
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message and await _maybe_replacement(update, context):
+        return
     await _reply_safely(update.message, GREETING)
 
 
@@ -473,6 +544,19 @@ async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind
         return
     if not is_addressed_to_bot(update, context):
         return
+    if await _maybe_replacement(update, context):
+        return
+    try:
+        await _deep_command_inner(update, context, kind)
+    except Exception:
+        log.exception("خطای پیش‌بینی‌نشده در دستور تحلیل؛ پیام جایگزین فرستاده شد.")
+        try:
+            await _reply_safely(update.message, FALLBACK_MESSAGE)
+        except Exception:
+            log.exception("ارسال پیام جایگزین هم ناموفق بود.")
+
+
+async def _deep_command_inner(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str) -> None:
     command = "/deep" if kind == "deep" else "/api"
     question = " ".join(context.args or []).strip()
     if not question:
@@ -537,7 +621,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     if not is_addressed_to_bot(update, context):
         return
+    if await _maybe_replacement(update, context):
+        return
+    try:
+        await _handle_message_inner(update, context)
+    except Exception:
+        # هیچ خطای داخل هندلر کاربر را بی‌پاسخ نمی‌گذارد؛ جایگزین قبلی پاک و پیام Fallback می‌رود.
+        log.exception("خطای پیش‌بینی‌نشده در پردازش پیام؛ پیام جایگزین فرستاده شد.")
+        try:
+            await _reply_safely(update.message, FALLBACK_MESSAGE)
+        except Exception:
+            log.exception("ارسال پیام جایگزین هم ناموفق بود.")
 
+
+async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_text = update.message.text.strip()
     # حذف منشن ربات از متن سوال، تا در جست‌وجوی کلیدواژه‌ای نویز نسازد
     if context.bot.username:
@@ -647,6 +744,19 @@ async def auto_stop(app, minutes: float) -> None:
 
 
 async def on_startup(app) -> None:
+    global PENDING_BASELINE
+    # خط مبنای صف تلگرام پیش از polling: آپدیت‌های با شناسه‌ی پایین‌تر از این،
+    # در زمان خاموشی مانده‌اند. اگر خواندن خطا داد، baseline خالی می‌ماند و همه
+    # پیام‌ها عادی پردازش می‌شوند (حالت امن‌تر: پاسخ بده تا سکوت).
+    try:
+        latest = await app.bot.get_updates(offset=-1, limit=1, timeout=0)
+        if latest:
+            PENDING_BASELINE = latest[-1].update_id + 1
+            if len(latest) >= BASELINE_PENDING_THRESHOLD:
+                log.info("در صف تلگرام %s پیام منتظر هست.", len(latest))
+            log.info("خط مبنای صف پیام‌ها ثبت شد (update_id=%s).", PENDING_BASELINE)
+    except Exception as exc:
+        log.warning("ثبت خط مبنای صف پیام‌ها ناموفق بود؛ همه پیام‌ها عادی پردازش می‌شوند: %s", exc)
     if RUN_DURATION_MINUTES > 0:
         app.create_task(auto_stop(app, RUN_DURATION_MINUTES))
         log.info(
@@ -685,6 +795,34 @@ async def on_startup(app) -> None:
     log.info("حالت «تحلیل با مدل» فعال شد (دکمه‌ی زیر پاسخ + /deep).")
 
 
+POLL_RETRY_DELAYS = (5, 15, 30, 60, 120, 300)
+
+
+def _run_polling_with_retries(app, attempts: int = 0) -> None:
+    """polling با retry پس از خطای شبکه/تلگرام؛ بی‌نهایت تا قطع دستی.
+
+    `attempts=0` یعنی تا وقتی کاربر خودش متوقفش نکند.
+    """
+    attempts_done = 0
+    while attempts == 0 or attempts_done < attempts:
+        attempts_done += 1
+        try:
+            # پیام‌های زمان خاموشی دور ریخته نمی‌شوند (پیش‌فرض DROP_PENDING خاموش).
+            app.run_polling(drop_pending_updates=DROP_PENDING)
+            log.info("ربات تمیز متوقف شد.")
+            return
+        except KeyboardInterrupt:
+            log.info("ربات با کلید میانبر متوقف شد.")
+            raise
+        except Exception:
+            if attempts_done >= len(POLL_RETRY_DELAYS):
+                delay = POLL_RETRY_DELAYS[-1]
+            else:
+                delay = POLL_RETRY_DELAYS[min(attempts_done - 1, len(POLL_RETRY_DELAYS) - 1)]
+            log.exception("polling با خطا قطع شد؛ %s ثانیه دیگر دوباره تلاش می‌کند.", delay)
+            time.sleep(delay)
+
+
 def main() -> None:
     if not TELEGRAM_BOT_TOKEN:
         log.error("متغیر محیطی TELEGRAM_BOT_TOKEN تنظیم نشده است.")
@@ -697,6 +835,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(deep_callback, pattern=r"^deep:"))
     app.add_handler(CallbackQueryHandler(api_callback, pattern=r"^api:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_error_handler(on_error)
 
     # آمادگی مدل محلی تا اجرای on_startup معلوم نیست؛ آن وضعیت همان‌جا لاگ می‌شود.
     log.info(
@@ -710,7 +849,8 @@ def main() -> None:
         quota.LIMITS["api"],
         "شاخه‌ی " + quota.STATE_BRANCH if QUOTA.remote and QUOTA.persist_remote else "فایل محلی",
     )
-    app.run_polling(drop_pending_updates=True)
+    # راه‌اندازی اجباری با تلاش دوباره: خطای لحظه‌ای شبکه نباید ربات را برای ساعت‌ها بخوابد.
+    _run_polling_with_retries(app)
 
 
 if __name__ == "__main__":

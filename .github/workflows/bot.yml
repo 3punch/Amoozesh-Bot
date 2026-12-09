@@ -15,8 +15,12 @@ name: Run Telegram Bot 24/7
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
   schedule:
-    - cron: '0 */5 * * *'
+    # هر ۵ ساعت با آفست خلاف ترافیک گیت‌هاب (نه رأس ساعت که شلوغ است)
+    - cron: '17 */5 * * *'
   workflow_dispatch:
 
 # فقط یک نمونه هم‌زمان؛ نمونه‌ی بعدی در صف می‌ماند (بدون قطع‌شدن نمونه‌ی فعال).
@@ -76,9 +80,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # اگر تست‌ها شکست بخورند ربات اصلاً بالا نمی‌آید؛ پس شکست باید جایی دیده
-      # شود، نه فقط داخل لاگ. یک Issue باز می‌شود و با سبز شدن دوباره بسته می‌شود.
-      - name: Run tests
+      # تست‌ها مسیر اجرا را نمی‌بندند: ربات با پاسخ قطعی از داده همیشه بالا می‌آید.
+      # شکست تست در Issue ثبت و با سبز شدن دوباره بسته می‌شود — سکوت هرگز رخ نمی‌دهد.
+      - name: Run tests (non-blocking — bot always starts)
+        id: tests
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -87,7 +93,7 @@ jobs:
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             {
-              echo "ربات در این اجرا بالا نیامد چون تست‌های آفلاین شکست خوردند."
+              echo "تست‌های آفلاین شکست خوردند، ولی ربات بالا آمد و پاسخ قطعی از داده می‌فرستد."
               echo
               echo "- کامیت: \`${GITHUB_SHA:0:7}\`"
               echo "- اجرا: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
@@ -102,14 +108,15 @@ jobs:
             if [ -n "$num" ]; then
               gh issue comment "$num" --body-file /tmp/body.md || true
             else
-              gh issue create --title "❌ تست آفلاین شکست خورد — ربات متوقف است" \
+              gh issue create --title "❌ تست آفلاین شکست خورد — ربات با پاسخ قطعی بالا است" \
                 --body-file /tmp/body.md || true
             fi
           fi
+          echo "offline_code=$code" >> "$GITHUB_OUTPUT"
           exit "$code"
 
       - name: Close stale failure issue
-        if: success()
+        if: steps.tests.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

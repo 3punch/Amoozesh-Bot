@@ -50,7 +50,8 @@ class AmoozeshBot:
         if self.app is None:  # دفاع در برابر تغییر lifecycle آینده
             raise RuntimeError("Application تلگرام ساخته نشد")
         log.info("ربات در حال اجرا است (polling).")
-        self.app.run_polling(drop_pending_updates=True)
+        # پیام‌های زمان خاموشی دور ریخته نمی‌شوند؛ پس از بالا آمدن پاسخ می‌گیرند.
+        self.app.run_polling(drop_pending_updates=False)
 
 
 def main() -> None:

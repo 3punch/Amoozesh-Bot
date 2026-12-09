@@ -946,6 +946,9 @@ def test_workflows():
     check("مدل پیش‌فرض Inkling 2 Mini است", "MODEL_NAME: inkling-2-mini" in yml)
     check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)
     check("مدل از کش محدود GitHub بازیابی نمی‌شود", "actions/cache" not in yml)
+    check("تست آفلاین مسیر را نمی‌بندد (ربات همیشه بالا می‌آید)", "continue-on-error: true" in yml)
+    check("جدول زمانی با آفست خلاف ترافیک (دقیقه ۱۷)", "'17 */5 * * *'" in yml)
+    check("push مستندات ربات را ری‌استارت نمی‌کند", "paths-ignore" in yml)
     check(
         "آماده‌سازی مدل از اسکریپت دائمی runner استفاده می‌کند",
         "bash scripts/ensure_ollama_model.sh" in yml,
@@ -1397,6 +1400,83 @@ def isolate_environment() -> None:
     quota.STATE_FILE = quota.STATE_PATH
 
 
+def test_always_reply_guards():
+    """ربات هرگز بی‌پاسخ نمی‌ماند: خطا، پیام کهنه‌ی صف، و retry در polling."""
+    print("\n[۶] نگهبان‌های «همیشه جواب بده»")
+    import asyncio
+    import types
+    from datetime import datetime, timedelta
+
+    import EntekhabVahedBot as bot
+
+    old_summary = bot.MODEL_SUMMARY
+    old_baseline = bot.PENDING_BASELINE
+    old_drop = bot.DROP_PENDING
+    old_after = bot.REPLACEMENT_AFTER_SECONDS
+    try:
+        bot.MODEL_SUMMARY = False
+        ctx = types.SimpleNamespace(bot=types.SimpleNamespace(id=1, username="amoozeshbot"))
+
+        # الف) خطای داخل build_context ⇒ on_error پیام جایگزین می‌فرستد (سکوت = خطا)
+        class BrokenStore:
+            def build_context(self, query):
+                raise RuntimeError("boom")
+
+        real_store = bot.STORE
+        bot.STORE = BrokenStore()
+        msg = FakeMessage("استاد غلامیان کی هست؟")
+        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg), ctx))
+        check("خطای context پاسخ جایگزین داد (سکوت نبود)", bool(msg.answers), str(msg.sent))
+        bot.STORE = real_store
+
+        asyncio.run(bot.on_error(types.SimpleNamespace(message=msg), ctx))  # نباید استثنا بدهد
+        check("on_error خودش استثنا نمی‌دهد", True)
+
+        # ب) پیام کهنه‌ی صف: با خط مبنا و عمر بالای آستانه ⇒ متن جایگزین
+        bot.PENDING_BASELINE = 100
+        bot.REPLACEMENT_AFTER_SECONDS = 600
+        old = datetime.now().astimezone() - timedelta(seconds=7200)
+        msg_old = FakeMessage("غلامیان یا تهرانیان؟")
+        msg_old_obj = types.SimpleNamespace(date=old)
+        upd_old = types.SimpleNamespace(update_id=50, message=msg_old_obj)
+        # update_id پایین‌تر از خط مبنا ولی عمر زیاد ⇒ پیام جایگزین
+        check("پیام صف کهنه تشخیص داده شد", bot.is_replacement_update(upd_old, ctx))
+        # پیام تازه (عمر کم) ⇒ پردازش عادی
+        fresh = datetime.now().astimezone()
+        upd_fresh = types.SimpleNamespace(update_id=150, message=types.SimpleNamespace(date=fresh))
+        check("پیام تازه عادی پردازش می‌شود", not bot.is_replacement_update(upd_fresh, ctx))
+        bot.PENDING_BASELINE = None
+        check("بدون خط مبنا پیام کهنه با عمر بررسی می‌شود", bot.is_replacement_update(upd_old, ctx))
+
+        # ج) polling با تلاش دوباره — FakeApplication دو بار خطا می‌دهد بعد تمیز برمی‌گردد
+        calls = {"n": 0}
+
+        class Flaky:
+            def run_polling(self, **kw):
+                calls["n"] += 1
+                if calls["n"] < 3:
+                    raise RuntimeError("network down")
+                return None
+
+        delays_seen = []
+        orig_sleep = bot.time.sleep
+        bot.time.sleep = lambda s: delays_seen.append(s)
+        try:
+            bot._run_polling_with_retries(Flaky(), attempts=5)
+            check("polling پس از خطا دوباره تلاش کرد", calls["n"] == 3, str(calls))
+            check("تاخیر retry اعمال شد", bool(delays_seen), str(delays_seen))
+        finally:
+            bot.time.sleep = orig_sleep
+
+        # د) DROP_PENDING پیش‌فرض خاموش است
+        check("پیش‌فرض: پیام صف دور ریخته نمی‌شود", bot.DROP_PENDING is False)
+    finally:
+        bot.MODEL_SUMMARY = old_summary
+        bot.PENDING_BASELINE = old_baseline
+        bot.DROP_PENDING = old_drop
+        bot.REPLACEMENT_AFTER_SECONDS = old_after
+
+
 if __name__ == "__main__":
     isolate_environment()
     test_retrieval()
@@ -1411,5 +1491,6 @@ if __name__ == "__main__":
     test_rate_limits_in_bot()
     test_golden_eval()
     test_workflows()
+    test_always_reply_guards()
     print("\n" + ("✅ همه تست‌ها پاس شد." if not FAILS else f"❌ {len(FAILS)} تست ناموفق: {FAILS}"))
     sys.exit(1 if FAILS else 0)

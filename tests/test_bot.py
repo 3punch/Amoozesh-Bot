@@ -47,6 +47,6 @@ def test_bot_uses_ptb_owned_polling_lifecycle(monkeypatch, settings) -> None:
     assert builder.token_value == settings.telegram.token
     assert len(datastore_calls) == 1
     assert application.poll_calls == [
-        {"drop_pending_updates": True},
-        {"drop_pending_updates": True},
+        {"drop_pending_updates": False},
+        {"drop_pending_updates": False},
     ]
