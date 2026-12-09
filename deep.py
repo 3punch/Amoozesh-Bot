@@ -44,19 +44,88 @@ EVIDENCE_CHARS = 260
 # ---------------------------------------------------------------- ساخت زمینه
 
 
+# اجزای نام که به‌تنهایی نام‌شناس نیستند («صفایی زاده»، «قلی پور»).
+NAME_PARTICLES = {"زاده", "پور", "خان", "آقا", "سید", "میر", "مال", "کهنه", "قزل"}
+
+
+def _token_positions(haystack: list[str]) -> dict[str, list[int]]:
+    """واژه → فهرست جایگاه‌ها؛ تطبیق واژه‌به‌واژه، نه زیررشته‌ای."""
+    positions: dict[str, list[int]] = {}
+    for index, token in enumerate(haystack):
+        positions.setdefault(token, []).append(index)
+    return positions
+
+
+def _find_sequence(query_tokens: list[str], needle: list[str], occupied: set[int]) -> int:
+    """جایگاه اولین دنباله‌ی کامل و آزاد از واژه‌ها؛ -۱ اگر نبود."""
+    if not needle:
+        return -1
+    width = len(needle)
+    for start in range(len(query_tokens) - width + 1):
+        if start in occupied:
+            continue
+        if query_tokens[start : start + width] == needle:
+            return start
+    return -1
+
+
 def _names_in_query(store, query: str) -> list[str]:
-    """استادهایی که نامشان در پرسش آمده، به همان ترتیبی که پرسیده شده."""
-    nquery = normalize(query)
-    found: list[tuple[int, str]] = []
+    """استادهایی که نامشان در پرسش آمده، به همان ترتیبی که پرسیده شده.
+
+    تطبیق واژه‌به‌واژه است تا «پور» داخل «پورکریمی» به «قلی پور» و پسوند
+    «زاده» به «صفایی زاده» نچسبد. هر واژه فقط یک‌بار به یک استاد نسبت داده
+    می‌شود؛ برای همین در «حسین زاده لطفی» واژه‌های مصرف‌شده از دسترس سایر
+    استادها بیرون می‌مانند.
+    """
+    query_tokens = normalize(query).split()
+    if not query_tokens:
+        return []
+
+    # تعداد مالکیت هر نام‌خانوادگی؛ برای جدا کردن نام‌شناس از نام مشترک.
+    owners: dict[str, int] = {}
     for professor in store.professors:
-        surname = normalize(professor.name).split()[-1]
-        position = nquery.find(surname)
-        if position < 0 and len(surname) >= 4:
-            # همان تحمل غلط محاوره‌ای retrieval: «رحیمه» برای «رحیم».
-            alias = surname + "ه"
-            position = nquery.find(alias)
-        if position >= 0 and len(surname) >= 3:
+        tokens = normalize(professor.name).split()
+        if tokens:
+            owners[tokens[-1]] = owners.get(tokens[-1], 0) + 1
+
+    found: list[tuple[int, str]] = []
+    occupied: set[int] = set()
+    for professor in store.professors:
+        tokens = normalize(professor.name).split()
+        if not tokens:
+            continue
+        surname = tokens[-1]
+
+        position, width = -1, 0
+        # ۱) دقیق‌ترین: نام کامل، سپس بخش پایانی چندواژه‌ای.
+        for size in (min(4, len(tokens)), min(3, len(tokens)), 2):
+            if size < 2:
+                continue
+            candidate = tokens[-size:]
+            # دنباله‌ای که فقط از اجزای عمومی ساخته شده نام‌شناس نیست.
+            if all(part in NAME_PARTICLES for part in candidate):
+                continue
+            position = _find_sequence(query_tokens, candidate, occupied)
+            if position >= 0:
+                width = size
+                break
+        # ۲) نام‌خانوادگی یکتا، تنها وقتی نام کامل پیدا نشد.
+        if position < 0 and len(surname) >= 3 and surname not in NAME_PARTICLES:
+            unique = owners.get(surname, 0) == 1
+            exact = _find_sequence(query_tokens, [surname], occupied)
+            if exact >= 0 and unique:
+                position, width = exact, 1
+            elif exact < 0 and unique and len(surname) >= 4:
+                # تحمل غلط محاوره‌ای: «رحیمه» برای «رحیم» (فقط واژه‌ی کامل).
+                alias = _find_sequence(query_tokens, [surname + "ه"], occupied)
+                if alias >= 0:
+                    position, width = alias, 1
+
+        if position >= 0:
+            # واژه‌های نام را مصرف‌شده علامت بزن تا استاد دیگری آن‌ها را نگیرد.
+            occupied.update(range(position, min(position + width, len(query_tokens))))
             found.append((position, professor.name))
+
     found.sort()
     return [name for _, name in found][:MAX_PROFESSORS]
 

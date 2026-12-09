@@ -60,6 +60,15 @@ def _options(
     }
 
 
+def server_reachable(timeout: int = 5) -> bool:
+    """آیا Ollama همین حالا در دسترس است؟ (بدون انتظار طولانی)"""
+    try:
+        response = requests.get(f"{OLLAMA_HOST}/api/tags", timeout=timeout)
+        return response.status_code == 200
+    except requests.RequestException:
+        return False
+
+
 def wait_for_server(timeout: int = 180, interval: float = 2.0) -> bool:
     """منتظر بالا آمدن سرویس Ollama می‌ماند (مفید در GitHub Actions)."""
     deadline = time.time() + timeout

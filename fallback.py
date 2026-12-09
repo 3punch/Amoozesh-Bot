@@ -154,14 +154,50 @@ def entry_label(raw) -> str:
     return norm
 
 
-def course_line(row, with_professor: bool = True) -> str:
-    """یک ردیف جدول را به جمله‌ی خوانا تبدیل می‌کند."""
+def format_exam(raw) -> str:
+    """«۱۴۰۵/۱۰/۱۹ از ۱۰:۲۰ تا ۱۲:۰۰» از ستون زمان امتحان؛ خالی اگر ثبت نشده."""
+    text = _cell(raw).strip()
+    if not text or text in ("-", "—"):
+        return ""
+    # تاریخ‌ها تقویم شمسی‌اند و تاریخ میلادی گمراه‌کننده است.
+    return f"تاریخ {text}"
+
+
+def format_units(row) -> str:
+    """«۳ واحد نظری» / «۱ واحد عملی» / «۳+۱ واحد» از ستون‌های واحد."""
+    theory = _cell(row.get("تعداد واحد نظری")).strip(" ۰")
+    practical = _cell(row.get("تعداد واحد عملی")).strip(" ۰")
+    parts = []
+    if theory:
+        parts.append(f"{theory} واحد نظری")
+    if practical:
+        parts.append(f"{practical} واحد عملی")
+    return " و ".join(parts)
+
+
+def course_line(row, with_professor: bool = True, wants: str = "") -> str:
+    """یک ردیف جدول را به جمله‌ی خوانا تبدیل می‌کند.
+
+    `wants` نوع سؤال است («امتحان»، «واحد» یا خالی) تا همان چیزی که پرسیده
+    شده اول پاسخ بیاید، نه همیشه برنامه‌ی هفتگی.
+    """
     name = _cell(row.get("نام درس"))
     professor = _cell(row.get("استاد")) if with_professor else ""
     schedule = format_schedule(row.get("زمان‌بندی تشکیل کلاس"))
+    exam = format_exam(row.get("زمان امتحان"))
+    units = format_units(row)
 
     head = " — ".join(part for part in (name, professor) if part)
-    details = [schedule or "زمان اعلام نشده"]
+    details: list[str] = []
+    if wants == "exam" and exam:
+        details.append(f"امتحان: {exam}")
+    if wants == "units" and units:
+        details.append(units)
+    details.append(schedule or "زمان اعلام نشده")
+    if wants != "exam" and exam:
+        details.append(f"امتحان {exam}")
+    if wants != "units" and units:
+        details.append(units)
     prereq = _cell(row.get("پیشنیاز درس"))
     if prereq:
         details.append(f"پیش‌نیاز: {prereq}")
@@ -306,10 +342,10 @@ def _polarity(comments: list[str]) -> dict[str, tuple[int, int]]:
     return _theme_polarity([(c, _sentiment(c)) for c in comments if not _is_question(c)])
 
 
-def _verdict(scores: dict[str, int], positive: int, negative: int, evidence: int) -> str:
+def _verdict(scores: dict[str, float], positive: int, negative: int, evidence: int) -> str:
     """حکم کوتاه و قابل‌عمل از داده‌ی موجود."""
     if scores:
-        average = sum(scores.values()) / len(scores)
+        average = _form_percent(scores)
         if average >= 8.5:
             return "استاد خوبی است؛ ارزیابی دانشجویان مثبت و یکدست است."
         if average >= 7:
@@ -336,21 +372,48 @@ def _verdict(scores: dict[str, int], positive: int, negative: int, evidence: int
 # ---------------------------------------------------------------- پاسخ‌ها
 
 
+def _forms(comments: list[str]) -> list[str]:
+    """همه‌ی فرم‌های استادشناسی موجود در نظرات (هر پیام = یک ترم/تجربه)."""
+    return [c for c in comments if "پیوستگی و یکپارچگی تدریس" in c]
+
+
 def _form(comments: list[str]) -> str | None:
     """کامل‌ترین فرم استادشناسی موجود در نظرات."""
-    forms = [c for c in comments if "پیوستگی و یکپارچگی تدریس" in c]
+    forms = _forms(comments)
     return max(forms, key=len) if forms else None
 
 
-def _scores(form: str | None) -> dict[str, int]:
-    if not form:
-        return {}
+def _scores_from_form(form: str) -> dict[str, int]:
     out: dict[str, int] = {}
     for label, pattern in FORM_ITEM.items():
         match = re.search(pattern, form)
         if match:
             out[label] = int(match.group(1))
     return out
+
+
+def _scores(form: str | None) -> dict[str, int]:
+    """امتیاز یک فرم مشخص (برای اعتبارسنجی و تست)."""
+    return _scores_from_form(form) if form else {}
+
+
+def _average_scores(comments: list[str]) -> dict[str, float]:
+    """میانگین امتیاز فرم‌ها روی همه‌ی تجربه‌ها، نه فقط بلندترین فرم.
+
+    وقتی یک استاد از چند ترم فرم دارد، «بلندترین فرم» ممکن است بدترین یا
+    بهترین ترم باشد و ارزیابی کلی را وارونه نشان دهد (رگرسیون: مرتضی فریداق قلعه
+    با سه فرم ۱٫۸ در برابر میانگین واقعی ۴٫۳).
+    """
+    totals: dict[str, list[int]] = {}
+    for form in _forms(comments):
+        for label, value in _scores_from_form(form).items():
+            totals.setdefault(label, []).append(value)
+    return {label: sum(values) / len(values) for label, values in totals.items()}
+
+
+def _form_percent(scores: dict[str, float]) -> float:
+    """میانگین امتیازها روی مقیاس ۱۰ (فرم‌ها از ۱ تا ۱۰ هستند)."""
+    return sum(scores.values()) / len(scores) if scores else 0.0
 
 
 GRADING_RE = r"وضعیت نمره\s*دادن[^:]*:"
@@ -417,6 +480,29 @@ def _attributed(comment: str, keys: dict[str, str], default: str) -> dict[str, i
     return scores
 
 
+# نفی درون مقدار فرم: «نمره خوبی نمی‌توان گرفت» شامل «خوب» است ولی تعریف نیست.
+NEGATED_VALUE_RE = re.compile(
+    r"(?:نمی\s*\S*|نمی‌\S*|نیست|نبود|نشد|نشه|نمی‌?شه|نمی‌?توان|بدون|هیچ|صفر)"
+)
+
+
+def _value_polarity(value: str) -> int:
+    """قطبیت یک فیلد متنی فرم: +۱ مثبت، -۱ منفی، ۰ بی‌طرف.
+
+    نفی‌ها پیش از واژه‌های مثبت بررسی می‌شوند، پس «نمره خوبی نمی‌توان گرفت»
+    دیگر «نمره‌دهی خوب» شمرده نمی‌شود و در «نقاط قوت» نمی‌آید.
+    """
+    if not value:
+        return 0
+    if NEGATED_VALUE_RE.search(value):
+        return -1
+    if any(word in value for word in ("ارفاق", "دست باز", "عالی", "منصف", "خوب")):
+        return 1
+    if any(word in value for word in ("سخت", "کم", "بد", "ضعیف", "پایین")):
+        return -1
+    return 0
+
+
 def _strengths_warnings(
     form: str | None, polarity: dict[str, tuple[int, int]]
 ) -> tuple[list[str], list[str]]:
@@ -428,16 +514,29 @@ def _strengths_warnings(
 
     grading = _form_text(form, "نمره‌دهی")
     if grading:
-        if any(word in grading for word in ("ارفاق", "دست باز", "خوب")):
+        polarity_score = _value_polarity(grading)
+        if polarity_score > 0:
             strengths.append(f"نمره‌دهی: {grading}")
-            covered.add("نمره‌دهی")
-        elif any(word in grading for word in ("سخت", "کم", "بد")):
+        elif polarity_score < 0:
             warnings.append(f"نمره‌دهی: {grading}")
+        if polarity_score:
             covered.add("نمره‌دهی")
 
     attendance = _form_text(form, "حضور")
     if attendance:
-        if any(word in attendance for word in ("نمی", "مهم نیست", "سختگیر نیست", "حساس نیست")):
+        # «حضور مهم نیست» نفیِ حضور است ⇒ سختگیر نیست (نکته‌ی مثبت برای دانشجو)
+        if any(
+            word in attendance
+            for word in (
+                "نمی",
+                "مهم نیست",
+                "سختگیر نیست",
+                "حساس نیست",
+                "اجباری نیست",
+                "نمیکنن",
+                "نمی‌کنن",
+            )
+        ):
             strengths.append("روی حضور و غیاب سختگیر نیست")
         else:
             warnings.append("حضور و غیاب برگزار می‌شود و برایش مهم است")
@@ -473,10 +572,10 @@ def _strengths_warnings(
     return strengths, warnings
 
 
-def _quality_index(scores: dict[str, int], positive: int, negative: int) -> float | None:
+def _quality_index(scores: dict[str, float], positive: int, negative: int) -> float | None:
     """شاخص ۰ تا ۱۰ برای مقایسه‌ی دو استاد (امتیاز فرم، وگرنه نسبت نظرها)."""
     if scores:
-        return sum(scores.values()) / len(scores)
+        return _form_percent(scores)
     if positive + negative:
         return 5 + 5 * (positive - negative) / (positive + negative)
     return None
@@ -498,7 +597,8 @@ def professor_profile(store, name: str) -> dict | None:
         entries.append((comment, mixed.get(professor.name, 0)))
 
     form = _form(comments)
-    scores = _scores(form)
+    # میانگین همه‌ی فرم‌ها، نه فقط بلندترین فرم (تجربه‌های بد و خوب هم‌وزن می‌شوند)
+    scores = _average_scores(comments)
     polarity = _theme_polarity(entries)
     opinions = [score for _, score in entries]
     positive = sum(1 for score in opinions if score > 0)
@@ -523,6 +623,44 @@ def professor_profile(store, name: str) -> dict | None:
     }
 
 
+# پیام‌های اطلاع‌رسانی آرشیو (ساعت کارمندان، کتابخانه، فهرست دروس تابستان،
+# بخشنامه‌ها، فهرست ایمیل/اساتید) تجربه‌ی دانشجو درباره‌ی استاد نیستند، حتی اگر
+# نام استاد در فهرستشان آمده باشد (رگرسیون: «حضور پرسنل…» در کارت دهقان چناری).
+BULLETIN_HEAD = re.compile(
+    r"^\s*(?:📋|📢|📣|🔔|💠|🔸|🔹|📌|🗓|🎓|🧑‍🏫|👤|📚|📖|💼|📝)\s*"
+    r"(?:حضور پرسنل|ساعت کاری?|لیست|فهرست|اطلاعیه|بخشنامه|ایمیل|راه(?:‌| )های ارتباطی|"
+    r"دروس ارائه|برنامه|کارشناس)"
+)
+ARCHIVE_NOISE_RE = re.compile(
+    r"حضور پرسنل|تلگرام کارشناس|کانال .{0,30}بپیوندید|راه(?:‌| )های ارتباطی ?:"
+    r"|#ایمیل اساتید|ایمیل اساتید ?\(|لیست (?:اساتید|ایمیل)|فهرست (?:اساتید|ایمیل)"
+)
+# نشانه‌های تجربه‌ی واقعی: اگر پیام یکی از این‌ها را داشته باشد، حتی با بودن
+# نشانه‌های عمومی بالا (مثلاً «انتخاب واحد») نظر شخصی حساب می‌شود.
+# مرز واژه لازم است: «داد» در «اعداد»، «بد» در «بدون» و «نمره» در «نمره‌ی»
+# نباید شاهد تجربه‌ی شخصی شمرده شوند؛ وگرنه یک بخشنامه‌ی عمومی با یک واژه‌ی
+# اتفاقی «نظر شخصی» شناخته می‌شد و در کارت استاد چاپ می‌شد.
+EXPERIENCE_RE = re.compile(
+    r"\b(?:برداشتم|داشتم|کلاس(?:ش|‌ش|شون)|باهاش|باهش|استاد(?:م|ش|ی)|نمره|امتحان|"
+    r"تدریس|می\s*دهد|میده|میگه|می‌گه|تجربه|پیشنهاد|نمی‌?گیر|نگیر|راضیم|"
+    r"گرفتم|می\s*گیره|میگیره|داد|دادن|اوکی|خوبه|بد)"
+)
+
+
+def _is_archive_noise(text: str) -> bool:
+    """پیام اطلاع‌رسانی/فهرست آرشیو است، نه تجربه‌ی دانشجو درباره‌ی استاد."""
+    if _mentions_other(text):
+        return True
+    if BULLETIN_HEAD.search(text) or ARCHIVE_NOISE_RE.search(text):
+        return not EXPERIENCE_RE.search(text)
+    return False
+
+
+def _mentions_other(text: str) -> bool:
+    """پیام درباره‌ی استاد دیگری هم حرف زده (نقل‌قول بین‌استادی)."""
+    return "محمد رحیم" in text or "صدرایی" in text
+
+
 def _sample_opinions(
     comments: list[str], limit: int = 2, professor_name: str = "", store=None
 ) -> list[str]:
@@ -538,11 +676,25 @@ def _sample_opinions(
         # پیام‌های انتخاب واحد/لینک گروه نظر درباره‌ی کیفیت استاد نیستند.
         if re.search(r"#لینک|کد ارائه|ترم تحصیلی|تایم:|لینک گروه|بردارم|حذفه|حذف کنم", text):
             continue
-        if professor_name and keys:
+        if _is_archive_noise(text):
+            continue
+        if professor_name and store is not None:
+            # پیام درباره‌ی استاد دیگری را به‌عنوان شاهد این استاد نیاور؛
+            # اسم کامل هر استاد هم بررسی می‌شود تا نام‌های چندتکه
+            # («روح اله اسد الله پورکریمی») که کلید فامیلی ندارند جا نیفتند.
+            others = [p for p in store.professors if p.name != professor_name]
+            named_other = any(
+                _mentions(norm, normalize(p.name)) >= 0 for p in others if normalize(p.name)
+            )
             attribution = _attributed(text, keys, professor_name)
-            # پیام درباره‌ی استاد دیگری را به‌عنوان شاهد این استاد نیاور.
-            named = [name for name in keys.values() if normalize(name) in norm]
-            if named and attribution.get(professor_name, 0) == 0:
+            self_mentioned = _mentions(norm, _surname(professor_name)) >= 0 or any(
+                _mentions(norm, normalize(professor_name)) >= 0 for _ in (0,)
+            )
+            if named_other and not self_mentioned:
+                continue
+            # پیام بدون هیچ ارجاعی هم فقط وقتی می‌آید که مثبت/منفی خنثی نباشد و
+            # به صاحب شناسنامه نسبت داده شده باشد.
+            if not self_mentioned and attribution.get(professor_name, 0) == 0:
                 continue
         # رکوردهای ساختاریافته‌ی فرم استادشناسی «نظر آزاد» نیستند.
         if "🎓" in text and "📒" in text and "📖" in text:
@@ -900,6 +1052,20 @@ def eligibility_answer(store, info: dict) -> str:
     return "\n".join(lines)
 
 
+EXAM_ASK_RE = re.compile(r"امتحان|آزمون|ازما|پایان\s*ترم\s*کی|تاریخ\s*امتحان")
+UNITS_ASK_RE = re.compile(r"چند\s*واحد|تعداد\s*واحد|واحد\s*داشته|چند\s*کردیت|کردیت")
+
+
+def _wants_of(query: str) -> str:
+    """نوع سؤال درس: «امتحان» / «واحد» / خالی."""
+    normalized = normalize(query)
+    if EXAM_ASK_RE.search(normalized):
+        return "exam"
+    if UNITS_ASK_RE.search(normalized):
+        return "units"
+    return ""
+
+
 def courses_answer(store, rows: list, query: str = "") -> str:
     """فهرست ارائه‌های یک درس (یا چند درس مرتبط)."""
     if not rows:
@@ -907,11 +1073,31 @@ def courses_answer(store, rows: list, query: str = "") -> str:
     main_name = _cell(rows[0].get("نام درس")) or "دروس پیدا‌شده"
     same = [r for r in rows if _cell(r.get("نام درس")) == main_name]
     others = [r for r in rows if _cell(r.get("نام درس")) != main_name]
+    wants = _wants_of(query)
+
+    units = format_units(same[0]) if same else ""
+    if wants == "units" and units:
+        exams = {format_exam(row.get("زمان امتحان")) for row in same}
+        exams.discard("")
+        verdict = f"«{main_name}» {units} است"
+        if len(exams) == 1:
+            verdict += f" و امتحانش {next(iter(exams))} برگزار می‌شود"
+        lines = [f"🎯 نتیجه: {verdict}."]
+        lines.append("")
+        lines.extend(course_line(row, wants="units") for row in same[:5])
+        return "\n".join(lines)
 
     count = len(same)
     lines = [f"🎯 نتیجه: {_fa(count)} ارائه برای «{main_name}» در این ترم ثبت شده است."]
+    if wants == "exam":
+        exams = {format_exam(row.get("زمان امتحان")) for row in same}
+        exams.discard("")
+        if len(exams) == 1:
+            lines[0] += f" امتحان همه‌ی ارائه‌ها {next(iter(exams))} است."
+        elif exams:
+            lines[0] += " زمان امتحان هر ارائه پایین آمده است."
     lines.append("")
-    lines.extend(course_line(row) for row in same[:5])
+    lines.extend(course_line(row, wants=wants) for row in same[:5])
     query_tokens = set(normalize(query).split()) if query else set()
 
     def related(name: str) -> bool:
@@ -930,6 +1116,95 @@ def courses_answer(store, rows: list, query: str = "") -> str:
             lines.append("")
             lines.append("🔎 موارد مرتبط دیگر: " + "، ".join(other_names[:3]))
     return "\n".join(lines)
+
+
+# پرسش‌های «گفت‌وگو»یی که پاسخ داده ندارند: راهنمای ربات، نه «پیدا نکردم».
+HELP_RE = re.compile(
+    # «کاربرد» و «کار» واژه‌ی آغازینِ نام درس هم هستند («کاربرد کامپیوتر…»)،
+    # پس الگو فقط عبارت‌های پرسشیِ کامل را می‌پذیرد، نه هر چیزی که با «کار» شروع شود.
+    r"^/?(?:start|help|راهنما|کمک)$"
+    r"|^(?:چه\s*کار(?:ی|هایی|ایی)?|چیکار|چی\s*کار)\s*(?:می\s*کنی|میشه|میشود|بلدی|می‌تونی|میتونی|داری)?"
+    r"|^(?:دستور(?:ها)?|راهنمایی|help)\b"
+    r"|(?:چطور|چگونه|چه\s*جوری).{0,16}(?:بپرسم|بپرسیم|سوال\s*بپرسم|استفاده\s*کنم|کار\s*می\s*کنی)"
+)
+IDENTITY_RE = re.compile(
+    r"(?:کی|چی)\s*(?:هستی|هستید|ای)|تو\s*کی\s*(?:ای|هستی)"
+    r"|(?:درباره|مورد|راجع\s*به)\s*خودت|خودت\s*را?\s*معرفی"
+    r"|^who\s+are\s+you"
+)
+THANKS_RE = re.compile(
+    r"^(?:ممنون|مرسی|دستت\s*درد\s*نکنه|دست\s*درد\s*نکنه|thanks|thank\s*you|thx)[!.، ı]*$"
+)
+BYE_RE = re.compile(r"^(?:خداحافظ|خدا\s*حافظ|بای|فعلا|خدافظ|bye|goodbye)[!.، ı]*$")
+
+
+GREETING_WORDS = frozenset(
+    {
+        "سلام",
+        "سلام علیکم",
+        "درود",
+        "hi",
+        "hello",
+        "hey",
+        "سلم",
+        "صبح بخیر",
+        "عصر بخیر",
+        "شب بخیر",
+    }
+)
+
+
+def smalltalk_kind(query: str) -> str:
+    """نوع پرسش گفت‌وگویی: help / identity / thanks / bye / greeting / ""."""
+    text = normalize(query).strip(" .،!?؟")
+    if not text:
+        return ""
+    if HELP_RE.search(text):
+        return "help"
+    if IDENTITY_RE.search(text):
+        return "identity"
+    if THANKS_RE.match(text):
+        return "thanks"
+    if BYE_RE.match(text):
+        return "bye"
+    if text in GREETING_WORDS:
+        return "greeting"
+    return ""
+
+
+HELP_ANSWER = (
+    "🤖 من دستیار انتخاب واحد هستم و از داده‌ی همین ترم پاسخ می‌دهم — نه از حدس.\n"
+    "می‌توانی این‌طور بپرسی:\n"
+    "• آیا درس بهینه سازی خطی برای ورودی ۱۴۰۴ مجاز است؟\n"
+    "• استاد آذر ابوالقاسمی چطور است؟\n"
+    "• ساختمان داده و الگوریتم‌ها با همامی چه زمانی ارائه شده؟\n"
+    "• امتحان پایان ترم کارآموزی ۱ کی است؟\n"
+    "• غلامیان یا تهرانیان؟\n"
+    "\n"
+    "⚡ پاسخ‌ها فوری از داده ساخته می‌شوند؛ برای تحلیل عمیق‌تر دکمه‌ی زیر پاسخ را بزن "
+    "یا بنویس «/deep سوال».\n"
+    "ℹ️ عدد درس را هم بنویس («کارآموزی ۱» و «کارآموزی ۲» دو درس جدا هستند)."
+)
+
+IDENTITY_ANSWER = (
+    "🤖 من دستیار انتخاب واحد دانشکده هستم؛ از جدول دروس، شناسنامه‌ی استادان و "
+    "حرف‌های آرشیو دانشجویان همین ترم پاسخ می‌دهم.\n"
+    "هر چیز را از داده می‌گویم و اگر در داده نبود، صریح می‌گویم پیدا نکردم.\n"
+    "برای دیدن نمونه‌ی پرسش‌ها بنویس «help»."
+)
+
+THANKS_ANSWER = "خواهش می‌کنم 🙏 اگر سؤال دیگری درباره‌ی درس‌ها یا استادها داشتی، بپرس."
+BYE_ANSWER = "خدانگهدار 👋 هر وقت پرسشی داشتی، همین‌جا بپرس."
+
+
+def smalltalk_answer(query: str) -> str:
+    """پاسخ گفت‌وگویی مناسب؛ رشته‌ی خالی اگر پرسش گفت‌وگویی نبود."""
+    return {
+        "help": HELP_ANSWER,
+        "identity": IDENTITY_ANSWER,
+        "thanks": THANKS_ANSWER,
+        "bye": BYE_ANSWER,
+    }.get(smalltalk_kind(query), "")
 
 
 def not_found_answer(store, query: str) -> str:
@@ -962,6 +1237,12 @@ def ambiguous_name_answer(professors: list, tokens: list[str]) -> str:
 
 def answer(store, query: str, want_model: bool = True) -> str | None:
     """پاسخ نهایی ربات برای یک پرسش، یا None اگر چیزی برای گفتن نبود."""
+    # «help» و «کی هستی» پرسش داده‌ای نیستند؛ پاسخ سرد «پیدا نکردم» برایشان
+    # بی‌ادبانه و گمراه‌کننده است.
+    talk = smalltalk_answer(query)
+    if talk:
+        return talk
+
     info = store.eligibility_info(query)
     if info:
         return eligibility_answer(store, info)

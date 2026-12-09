@@ -110,8 +110,22 @@ for _line in STORE.log:
 QUOTA = quota.create_store()
 
 
+def _hard_cut(line: str, limit: int) -> tuple[str, str]:
+    """برش یک خط بلند روی مرز واژه (فاصله یا نیم‌فاصله) تا کلمه نصف نشود."""
+    head = line[:limit]
+    cut = max(head.rfind(" "), head.rfind("\u200c"), head.rfind("\u00a0"))
+    # اگر مرز خیلی عقب افتاد، برش کاراکتری بهتر از تکه‌ی خیلی کوتاه است.
+    if cut < limit // 2:
+        return head, line[limit:]
+    return line[: cut + 1], line[cut + 1 :]
+
+
 def split_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
-    """متن بلند را به تکه‌های مجاز تلگرام می‌شکند (اول روی خط، بعد روی کاراکتر)."""
+    """متن بلند را به تکه‌های مجاز تلگرام می‌شکند (اول روی خط، بعد روی واژه).
+
+    ظرفیت هر تکه کامل استفاده می‌شود؛ پیش‌تر اگر خط بعدی دقیقاً در ادامه‌ی
+    تکه‌ی پر جا می‌شد، تکه‌ی تازه باز می‌شد و ظرفیت هدر می‌رفت.
+    """
     text = text.strip()
     if len(text) <= limit:
         return [text] if text else []
@@ -119,10 +133,16 @@ def split_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
     for line in text.splitlines(keepends=True):
         while len(line) > limit:
             if current:
+                # هنوز جا هست: بخشی از خط بلند را کنار خط فعلی بگذار.
+                room = limit - len(current)
+                if room > limit // 2:
+                    piece, line = _hard_cut(line, room)
+                    current += piece
                 chunks.append(current)
                 current = ""
-            chunks.append(line[:limit])
-            line = line[limit:]
+            else:
+                piece, line = _hard_cut(line, limit)
+                chunks.append(piece)
         if len(current) + len(line) > limit:
             chunks.append(current)
             current = line
@@ -139,6 +159,31 @@ async def send_long(message, text: str, reply_markup=None) -> None:
     for i, chunk in enumerate(chunks):
         last = i == len(chunks) - 1
         await message.reply_text(chunk, reply_markup=reply_markup if last else None)
+
+
+async def _reply_safely(message, text: str, reply_markup=None) -> None:
+    """ارسال پاسخ؛ خطای تلگرام نباید هندلر را با استثنای دوم بشکند.
+
+    وقتی متن طولانی/نامعتبر رد می‌شود، بدون یادداشت و دکمه دوباره تلاش
+    می‌کنیم و در نهایت یک پیام کوتاه می‌فرستیم تا کاربر بی‌پاسخ نماند.
+    """
+    try:
+        await send_long(message, text, reply_markup=reply_markup)
+        return
+    except (BadRequest, TelegramError) as exc:
+        log.warning("ارسال پاسخ ناموفق: %s", exc)
+
+    if reply_markup is not None:
+        try:
+            await send_long(message, text)
+            return
+        except (BadRequest, TelegramError) as exc:
+            log.warning("ارسال بدون دکمه هم ناموفق بود: %s", exc)
+
+    try:
+        await message.reply_text(FALLBACK_MESSAGE)
+    except TelegramError:
+        log.exception("ارسال پیام جایگزین هم ناموفق بود.")
 
 
 def _looks_useful(text: str) -> bool:
@@ -164,7 +209,7 @@ def is_addressed_to_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> b
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(GREETING)
+    await _reply_safely(update.message, GREETING)
 
 
 def can_offer_deep() -> bool:
@@ -265,6 +310,7 @@ def compose_deep_text(store, query: str, result: dict, user_id=None) -> str:
     facts = fallback.answer(store, query) or ""
     summary = base_summary(store, query)
     provider = result.get("provider", "local")
+    kind = "api" if provider == "api" else "deep"
     icon = "⚡ تحلیل با API" if provider == "api" else "🧠 تحلیل مدل"
 
     if result.get("ok"):
@@ -282,16 +328,26 @@ def compose_deep_text(store, query: str, result: dict, user_id=None) -> str:
             lines.append(f"🎟 سهمیه‌ی امروز: {quota_line(user_id)}")
         return "\n".join(lines)
 
-    # شکست: صادقانه بگو چرا، و همان پاسخ معتبر داده را نگه دار
+    # شکست: صادقانه بگو چرا، و همان پاسخ معتبر داده را نگه دار.
+    # فقط «مدل در دسترس نبود» خطای زیرساخت است و سهمیه برمی‌گردد؛ تحلیلی که
+    # مدل واقعاً ساخته ولی اعتبارسنجی ردش کرده سهمیه را مصرف می‌کند. پیام
+    # باید همین را بگوید، نه اینکه همیشه ادعای برگشت سهمیه کند.
     reason = (result.get("reason") or "دلیل نامشخص").strip().rstrip(".").strip()
     if result.get("model_failed"):
         head = f"⚠️ مدل در دسترس نبود ({reason})."
-    elif result.get("text"):
-        head = f"⚠️ تحلیل مدل با داده هم‌خوان نبود و نمایش داده نشد ({reason})."
+        if user_id is not None:
+            QUOTA.refund(user_id, kind)
+            log.info("سهمیه‌ی %s برای کاربر %s برگشت داده شد (مدل در دسترس نبود).", kind, user_id)
+        refunded = True
     else:
-        head = f"⚠️ مدل تحلیل قابل استنادی نداد ({reason})."
+        if result.get("text"):
+            head = f"⚠️ تحلیل مدل با داده هم‌خوان نبود و نمایش داده نشد ({reason})."
+        else:
+            head = f"⚠️ مدل تحلیل قابل استنادی نداد ({reason})."
+        refunded = False
     if user_id is not None:
-        head = f"{head}\n🎟 سهمیه‌ی امروز: {quota_line(user_id)} (این درخواست حساب نشد)"
+        note = "سهمیه‌ی این درخواست برگشت داده شد" if refunded else "این درخواست از سهمیه کم شد"
+        head = f"{head}\n🎟 سهمیه‌ی امروز: {quota_line(user_id)} ({note})"
     if facts:
         return f"{head}\nهمان پاسخ داده معتبر است:\n\n{facts}"
     return head
@@ -301,10 +357,24 @@ def compose_deep_text(store, query: str, result: dict, user_id=None) -> str:
 # بزنند، درخواست دوم صف می‌شود نه اینکه هر دو کشته شوند یا همدیگر را کند کنند.
 DEEP_RUN_LOCK = threading.Lock()
 
+# تحلیل‌های در جریان؛ auto_stop قبل از خاموش کردن نمونه منتظرشان می‌ماند،
+# وگرنه کاربری که نزدیک پایان زمان اجرا دکمه را زده، پاسخش را از دست می‌دهد
+# در حالی که سهمیه‌اش هم کم شده است.
+ACTIVE_ANALYSES = 0
+ACTIVE_ANALYSES_LOCK = threading.Lock()
+SHUTDOWN_GRACE_SECONDS = float(os.getenv("SHUTDOWN_GRACE_SECONDS", "600") or 600)
+
 
 def _analyze_serialized(store, query: str, provider: str) -> dict:
-    with DEEP_RUN_LOCK:
-        return deep.analyze(store, query, provider=provider)
+    global ACTIVE_ANALYSES
+    with ACTIVE_ANALYSES_LOCK:
+        ACTIVE_ANALYSES += 1
+    try:
+        with DEEP_RUN_LOCK:
+            return deep.analyze(store, query, provider=provider)
+    finally:
+        with ACTIVE_ANALYSES_LOCK:
+            ACTIVE_ANALYSES -= 1
 
 
 async def run_deep(store, query: str, provider: str = "local", user_id=None) -> str:
@@ -324,10 +394,6 @@ async def run_deep(store, query: str, provider: str = "local", user_id=None) -> 
             QUOTA.refund(user_id, kind)
         log.exception("تحلیل %s برای کاربر %s با خطای زیرساخت متوقف شد.", kind, user_id)
         return "⚠️ سرویس تحلیل موقتاً در دسترس نیست؛ سهمیه‌ی این درخواست برگردانده شد. کمی بعد دوباره تلاش کن."
-
-    if result.get("model_failed") and user_id is not None:
-        QUOTA.refund(user_id, kind)
-        log.info("سهمیه‌ی %s برای کاربر %s برگشت داده شد (خطای زیرساخت).", kind, user_id)
 
     log.info(
         "حالت %s: %s | ok=%s | دلیل=%s | %.1f ثانیه | زمینه %s کاراکتر | کاربر %s",
@@ -420,7 +486,7 @@ async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind
     if kind == "api" and not can_offer_api():
         facts = fallback.answer(STORE, question) or ""
         note = "⚠️ حالت API تنظیم نشده است (کلید API در Secrets نیست).\nپاسخ فوری از داده:\n\n"
-        await send_long(update.message, note + (facts or GREETING))
+        await _reply_safely(update.message, note + (facts or GREETING))
         return
 
     if kind == "deep" and not MODEL_READY:
@@ -428,25 +494,32 @@ async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind
         note = (
             "⚠️ حالت مدل روی این اجرا فعال نیست (Ollama/مدل در دسترس نیست).\nپاسخ فوری از داده:\n\n"
         )
-        await send_long(update.message, note + (facts or GREETING))
+        await _reply_safely(update.message, note + (facts or GREETING))
         return
 
     if user_id is not None and QUOTA.remaining(user_id, kind) <= 0:
-        await update.message.reply_text(quota_exhausted_text(user_id, kind))
+        await _reply_safely(update.message, quota_exhausted_text(user_id, kind))
         return
 
-    placeholder = await update.message.reply_text(
-        PROGRESS_TEXT[kind].format(model=deep.provider_label(kind))
-    )
+    try:
+        placeholder = await update.message.reply_text(
+            PROGRESS_TEXT[kind].format(model=deep.provider_label(kind))
+        )
+    except (BadRequest, TelegramError) as exc:
+        log.warning("ارسال پیام پیشرفت ناموفق: %s", exc)
+        placeholder = None
     text = await run_deep(STORE, question, provider=kind, user_id=user_id)
+    if placeholder is None:
+        await _reply_safely(update.message, text)
+        return
     chunks = split_message(text) or [FALLBACK_MESSAGE]
     try:
         await placeholder.edit_text(chunks[0])
-    except BadRequest as exc:
+        for chunk in chunks[1:]:
+            await update.message.reply_text(chunk)
+    except (BadRequest, TelegramError) as exc:
         log.warning("ویرایش پیام ناموفق: %s", exc)
-        await update.message.reply_text(chunks[0])
-    for chunk in chunks[1:]:
-        await update.message.reply_text(chunk)
+        await _reply_safely(update.message, text)
 
 
 async def deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -472,8 +545,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not user_text:
         return
 
-    placeholder = await update.message.reply_text("در حال بررسی…")
-    await update.message.chat.send_action(ChatAction.TYPING)
+    try:
+        placeholder = await update.message.reply_text("در حال بررسی…")
+    except (BadRequest, TelegramError) as exc:
+        # پیام «در حال بررسی» فقط آرامش‌بخش است؛ اگر تلگرام ردش کرد، متن اصلی
+        # را بدون آن می‌فرستیم و هندلر نباید بشکند.
+        log.warning("ارسال پیام موقت ناموفق: %s", exc)
+        placeholder = None
+    try:
+        await update.message.chat.send_action(ChatAction.TYPING)
+    except TelegramError as exc:
+        log.debug("ارسال اکشن typing ناموفق: %s", exc)
 
     context_text, stats = STORE.build_context(user_text)
     log.info(
@@ -529,10 +611,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         log.error("نه مدل پاسخ داد و نه پاسخی از دیتا ساخته شد.")
         final = FALLBACK_MESSAGE
     answer = final
-    try:
-        await placeholder.delete()
-    except TelegramError:
-        pass
+    if placeholder is not None:
+        try:
+            await placeholder.delete()
+        except TelegramError:
+            pass
 
     # دکمه‌ی «تحلیل با مدل» فقط زیر پاسخ واقعی داده می‌آید (نه پیام راهنما)
     keyboard = None
@@ -540,16 +623,25 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         user = getattr(update.message, "from_user", None)
         keyboard = deep_keyboard(user_text, getattr(user, "id", None))
 
-    try:
-        await send_long(update.message, answer, reply_markup=keyboard)
-    except BadRequest as exc:
-        log.error("ارسال پاسخ ناموفق: %s", exc)
-        await update.message.reply_text(FALLBACK_MESSAGE)
+    await _reply_safely(update.message, answer, reply_markup=keyboard)
 
 
 async def auto_stop(app, minutes: float) -> None:
-    """بعد از مدت مشخص، polling را تمیز می‌بندد (برای چرخش بین runهای Actions)."""
+    """بعد از مدت مشخص، polling را تمیز می‌بندد (برای چرخش بین runهای Actions).
+
+    اگر تحلیلی در جریان باشد، تا پایانش (با سقف مهلت) صبر می‌کند؛ خاموشی
+    وسط تحلیل یعنی پاسخ کاربر گم می‌شود ولی سهمیه‌اش کم شده است.
+    """
     await asyncio.sleep(minutes * 60)
+    deadline = time.monotonic() + SHUTDOWN_GRACE_SECONDS
+    while ACTIVE_ANALYSES > 0 and time.monotonic() < deadline:
+        log.info("خاموشی به تعویق افتاد: %s تحلیل در جریان است.", ACTIVE_ANALYSES)
+        await asyncio.sleep(2)
+    if ACTIVE_ANALYSES > 0:
+        log.warning(
+            "مهلت خاموشی تمام شد و %s تحلیل هنوز در جریان ماند؛ نمونه بسته می‌شود.",
+            ACTIVE_ANALYSES,
+        )
     log.info("زمان اجرای برنامه‌ریزی‌شده (%.0f دقیقه) تمام شد؛ خاموشی تمیز.", minutes)
     await app.stop()
 
@@ -565,6 +657,15 @@ async def on_startup(app) -> None:
         log.info(
             "هم MODEL_SUMMARY و هم DEEP_MODE خاموش‌اند ⇒ پاسخ‌ها فقط از داده "
             "ساخته می‌شوند؛ نیازی به Ollama نیست."
+        )
+        return
+    if not llm.server_reachable():
+        # رانر مهمان Ollama ندارد؛ انتظار طولانی فقط راه‌اندازی ربات را
+        # عقب می‌اندازد و کاربر هم تا آن موقع بی‌پاسخ می‌ماند.
+        log.info(
+            "سرویس Ollama روی %s بالا نیست ⇒ حالت مدل غیرفعال می‌ماند و "
+            "پاسخ‌ها فوری از داده ساخته می‌شوند.",
+            llm.OLLAMA_HOST,
         )
         return
     if not llm.wait_for_server(timeout=120):
