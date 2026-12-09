@@ -44,7 +44,7 @@ docker compose up --build -d
 Compose سرویس Ollama و ربات را اجرا می‌کند. داده‌های فعلی پروژه داخل image ربات قرار دارند و وضعیت سهمیه در volume پایدار `bot_state` ذخیره می‌شود. برای فعال کردن تحلیل محلی، مدل را یک‌بار دریافت کنید:
 
 ```bash
-docker compose exec ollama ollama pull qwen2.5:7b
+docker compose exec ollama ollama pull ${MODEL_NAME:-inkling-2-mini}  # یا مدل دلخواه شما
 ```
 
 برای دیدن گزارش‌ها یا توقف سرویس‌ها:

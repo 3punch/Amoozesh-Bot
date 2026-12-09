@@ -13,7 +13,7 @@ class AmoozeshBotError(RuntimeError):
 
 
 class ConfigurationError(AmoozeshBotError):
-    """تنظیمات نادرست یا متغیر محیطی遗漏 شده."""
+    """تنظیمات نادرست یا متغیر محیطی جاافتاده."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="CONFIG_ERROR")

@@ -42,7 +42,7 @@ STATE_PATH = os.getenv("QUOTA_STATE_PATH", ".state/quotas.json")
 STATE_BRANCH = os.getenv("QUOTA_STATE_BRANCH", "bot-state")
 STATE_FILE = os.getenv("QUOTA_STATE_FILE", ".state/quotas.json")
 PERSIST = os.getenv("QUOTA_PERSIST", "1") != "0"
-KEEP_DAYS = 3
+KEEP_DAYS = int(os.getenv("QUOTA_KEEP_DAYS", "3") or 3)
 
 try:  # دقیق‌ترین حالت
     from zoneinfo import ZoneInfo
@@ -116,7 +116,8 @@ def _max_merge(base: dict, extra: dict) -> dict:
 class GitHubState:
     """نگه‌داری شمارنده‌ها روی شاخه‌ی `bot-state` با Contents API.
 
-    شاخه با اولین PUT خودکار ساخته می‌شود؛ اگر شاخه نبود، از `main` منشعب می‌شود.
+    Contents API شاخه را خودکار نمی‌سازد؛ اگر شاخه (یا فایل) نبود، یک‌بار با
+    Git Refs API از شاخه‌ی پیش‌فرض ساخته می‌شود و بعد نوشتن ادامه می‌یابد.
     """
 
     def __init__(
@@ -151,22 +152,68 @@ class GitHubState:
             log.warning("خواندن سهمیه از گیت‌هاب ناموفق بود: %s", exc)
             return {}
 
+    def _encode(self, data: dict) -> str:
+        return base64.b64encode(
+            json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+        ).decode("ascii")
+
+    def ensure_branch(self) -> bool:
+        """شاخه‌ی وضعیت را از شاخه‌ی پیش‌فرض می‌سازد (اگر نباشد)."""
+        ref_api = f"https://api.github.com/repos/{self.repository}/git/refs"
+        try:
+            head = requests.get(
+                f"https://api.github.com/repos/{self.repository}",
+                headers=self.headers,
+                timeout=15,
+            )
+            head.raise_for_status()
+            default_branch = head.json().get("default_branch") or "main"
+            source = requests.get(
+                f"{ref_api}/heads/{default_branch}", headers=self.headers, timeout=15
+            )
+            if source.status_code != 200:
+                return False
+            source_sha = source.json().get("object", {}).get("sha")
+            if not source_sha:
+                return False
+            response = requests.post(
+                ref_api,
+                json={"ref": f"refs/heads/{self.branch}", "sha": source_sha},
+                headers=self.headers,
+                timeout=20,
+            )
+            if response.status_code in (201, 422):  # 422 = کسی دیگری ساخت
+                return True
+            log.warning("ساخت شاخه‌ی سهمیه ناموفق بود (HTTP %s)", response.status_code)
+            return False
+        except (requests.RequestException, ValueError) as exc:
+            log.warning("ساخت شاخه‌ی سهمیه ناموفق بود: %s", exc)
+            return False
+
     def save(self, data: dict) -> bool:
         body = {
             "message": f"quota state {today_key()}",
-            "content": base64.b64encode(
-                json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-            ).decode("ascii"),
+            "content": self._encode(data),
             "branch": self.branch,
         }
         if self.sha:
             body["sha"] = self.sha
         try:
             response = requests.put(self.api, json=body, headers=self.headers, timeout=20)
-            if response.status_code in (409, 422) and "sha" in body:
-                # کسی دیگر زودتر نوشته؛ دوباره بخوان و یک‌بار دیگر تلاش کن
+            if response.status_code in (409, 422):
+                # یا کسی زودتر نوشته، یا شاخه/فایل هنوز وجود ندارد.
+                first_write = "sha" not in body
                 fresh = self.load()
-                return self._put(_max_merge(fresh, data))
+                if not self.sha:
+                    self.ensure_branch()
+                merged = _max_merge(fresh, data) if fresh else data
+                if self._put(merged):
+                    return True
+                if first_write:
+                    # شاخه تازه ساخته شد ولی PUTِ دوم هم شکست خورد؛ یک‌بار دیگر.
+                    self.load()
+                    return self._put(_max_merge(fresh, data))
+                return False
             response.raise_for_status()
             self.sha = (response.json().get("content") or {}).get("sha", self.sha)
             return True
@@ -210,6 +257,10 @@ class QuotaStore:
         self.persist_remote = PERSIST if persist_remote is None else (persist_remote and PERSIST)
         self._lock = threading.Lock()
         self._data: dict[str, dict[str, dict[str, int]]] = _load_json(path)
+        # یک نویسنده‌ی واحد برای GitHub؛ به‌ازای هر پیام thread تازه ساخته نشود.
+        self._remote_lock = threading.Lock()
+        self._remote_pending = False
+        self._remote_thread: threading.Thread | None = None
 
     # ---------- همگام‌سازی
 
@@ -245,8 +296,42 @@ class QuotaStore:
         except OSError as exc:
             log.warning("نوشتن فایل سهمیه ناموفق بود: %s", exc)
         if self.remote and self.persist_remote:
-            snapshot = json.loads(json.dumps(self._data))
-            threading.Thread(target=self.remote.save, args=(snapshot,), daemon=True).start()
+            self._schedule_remote_save()
+
+    def _schedule_remote_save(self) -> None:
+        """یک نویسنده‌ی پس‌زمینه برای کل انبار؛ نه یک thread به‌ازای هر پیام.
+
+        هر پیام قبلاً یک thread تازه می‌ساخت و همه هم‌زمان به GitHub می‌زدند:
+        با چند ده کاربر، همان فایل چند بار هم‌زمان PUT می‌شد (تعارض sha) و
+        تعداد threadها هم بی‌حساب بالا می‌رفت. الان یک thread زنده می‌ماند،
+        آخرین وضعیت را برمی‌دارد و صرفاً وقتی نوشتن قبلی تمام شد دوباره
+        می‌نویسد؛ در نتیجه حداکثر یک PUT در جریان است.
+        """
+        with self._remote_lock:
+            self._remote_pending = True
+            if self._remote_thread is not None and self._remote_thread.is_alive():
+                return
+            self._remote_thread = threading.Thread(target=self._remote_worker, daemon=True)
+            self._remote_thread.start()
+
+    def _remote_worker(self) -> None:
+        while True:
+            with self._remote_lock:
+                if not self._remote_pending:
+                    self._remote_thread = None
+                    return
+                self._remote_pending = False
+                snapshot = json.loads(json.dumps(self._data))
+            # عمداً بیرون از قفل: نوشتن شبکه‌ای ساعت‌ها طول نکشد اما قفل هم نگیرد.
+            remote = self.remote
+            if remote is None:
+                with self._remote_lock:
+                    self._remote_thread = None
+                return
+            try:
+                remote.save(snapshot)
+            except Exception:  # خطای شبکه نباید thread را از کار بیندازد
+                log.exception("ارسال سهمیه به گیت‌هاب با خطای پیش‌بینی‌نشده شکست خورد.")
 
     def _prune(self) -> None:
         today = date.fromisoformat(today_key())

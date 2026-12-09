@@ -25,11 +25,12 @@ MAX_PROF_BLOCK_CHARS = int(os.getenv("MAX_PROF_BLOCK_CHARS", "900"))
 MAX_CURRICULUM_CHARS = int(os.getenv("MAX_CURRICULUM_CHARS", "1000"))
 MAX_COURSE_INDEX_CHARS = int(os.getenv("MAX_COURSE_INDEX_CHARS", "1200"))
 
-_DIGITS_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸٩٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_DIGITS_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 _NON_WORD_RE = re.compile(r"[^\w\s]")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 _YEAR_RE = re.compile(r"\b(14[0-9]{2})\b")
-_ENTRY_YEAR_RE = re.compile(r"^دروس ویژه دانشجویان ورودی\s*(14[0-9]{2})")
+# normalize() نقطه‌گذاری پایان عنوان را به فاصله تبدیل می‌کند، پس «:» در الگو نیست.
+_ENTRY_YEAR_RE = re.compile(r"^دروس ویژه دانشجویان ورودی\s*(14[0-9]{2})\b")
 
 STOPWORDS = frozenset(
     """و در به از که این آن را با برای هم یا اگر چه چی کی کدوم کدام است هست هستند بود شود
@@ -53,17 +54,40 @@ def normalize(text: str | None) -> str:
     normalized = str(text).translate(_DIGITS_MAP)
     normalized = normalized.replace("ي", "ی").replace("ك", "ک")
     normalized = normalized.replace("\u200c", " ").replace("\u200f", " ")
+    # «آ/أ/إ» و «ا» در نام درس‌ها جابه‌جا می‌شوند («کارآموزی»/«کاراموزی»).
+    normalized = normalized.replace("آ", "ا").replace("أ", "ا").replace("إ", "ا")
     normalized = _NON_WORD_RE.sub(" ", normalized)
     return _MULTI_SPACE_RE.sub(" ", normalized).strip().lower()
+
+
+# واژه‌های عددیِ بخشی از نام درس («کارآموزی ۱»، «ریاضی عمومی ۲») نباید با
+# فیلتر «عدد کوتاه» حذف شوند؛ وگرنه پرسش دو درس متفاوت یکی می‌شود.
+COURSE_NUMBER_PREFIXES = (
+    "کاراموزی",  # شکل نرمال‌شده‌ی «کارآموزی» (آ → ا)
+    "کارآموزی",
+    "کارگاه",
+    "ریاضی",
+    "آزمایشگاه",
+    "زبان",
+    "تربیت",
+    "فیزیک",
+    "شیمی",
+)
 
 
 @lru_cache(maxsize=1024)
 def _cached_keywords(text: str, min_len: int = 2) -> tuple[str, ...]:
     words: list[str] = []
-    for token in normalize(text).split():
-        if len(token) < min_len or token in STOPWORDS:
+    tokens = normalize(text).split()
+    for index, token in enumerate(tokens):
+        if token in STOPWORDS:
             continue
         if token.isdigit() and len(token) < 3:
+            # فقط عددِ چسبیده به یک پیشوند شناخته‌شده‌ی درس حفظ می‌شود.
+            previous = tokens[index - 1] if index else ""
+            if not any(previous.startswith(prefix) for prefix in COURSE_NUMBER_PREFIXES):
+                continue
+        elif len(token) < min_len:
             continue
         if token not in words:
             words.append(token)
@@ -177,7 +201,9 @@ class DataStore:
                 current_year = None
                 continue
             if current_year and " - " in raw_line:
-                course_name = normalize(raw_line.split(" - ", 1)[0])
+                # املای دانش‌نامه با جدول دروس یکی می‌شود؛ وگرنه قانون برای نامی
+                # ثبت می‌شود که هیچ‌وقت به ردیف‌های جدول نمی‌چسبد.
+                course_name = self._canonical_course_name(normalize(raw_line.split(" - ", 1)[0]))
                 if course_name:
                     self.entry_rules.setdefault(course_name, set()).add(current_year)
 
@@ -246,6 +272,46 @@ class DataStore:
         )
         return " • ".join(names)[:MAX_COURSE_INDEX_CHARS]
 
+    def _canonical_course_name(self, course: str) -> str:
+        """املای نام درس را با جدول دروس یکی می‌کند.
+
+        نام یک درس در `knowledge_base.txt` و `courses.xlsx` همیشه یکسان نوشته
+        نمی‌شود («ساختمان داده و الگوریتم ها» در برابر «ساختمان داده ها و
+        الگوریتم ها»). بی‌یکسان‌شدن نام یعنی قانون محدودیت ورودی بی‌صدا کنار
+        گذاشته می‌شود و برای ورودی نامجاز «مجاز است» گفته می‌شود.
+        """
+        if not course or self.courses is None or self.courses.empty:
+            return course
+        table_names = {
+            normalize(str(name)) for name in self.courses["نام درس"] if str(name).strip()
+        }
+        if course in table_names:
+            return course
+        tokens = set(course.split())
+        if not tokens:
+            return course
+        candidates = [
+            (len(name_tokens - tokens), name)
+            for name in table_names
+            if (name_tokens := set(name.split())) and tokens <= name_tokens
+        ]
+        if not candidates:
+            return course
+        candidates.sort()
+        extra, best = candidates[0]
+        # دو نام هم‌فاصله ⇒ حدس نمی‌زنیم؛ همان املای دانش‌نامه می‌ماند
+        if len(candidates) > 1 and candidates[1][0] == extra:
+            return course
+        return best
+
+    def _row_years(self, row: dict[str, Any]) -> set[str]:
+        """سال‌های مجاز از ستون «ورودی مجاز به اخذ» (خالی = همه)."""
+        raw = str(row.get("ورودی مجاز به اخذ", "")).strip()
+        normalized = normalize(raw)
+        if not raw or "تمامی" in normalized or "همه" in normalized or "همه‌ی" in raw:
+            return set()
+        return set(_YEAR_RE.findall(normalized))
+
     def eligibility_info(self, query: str) -> dict[str, Any] | None:
         """پاسخ قطعی برای پرسش درس + سال ورودی؛ None اگر داده کافی نیست."""
         normalized_query = normalize(query)
@@ -275,18 +341,40 @@ class DataStore:
             return None
 
         year = years[0]
+        course_name = self._canonical_course_name(course_name)
         restricted_years = sorted(self.entry_rules.get(course_name, set()))
         allowed = not restricted_years or year in restricted_years
-        reason = (
-            f"این درس ویژه‌ی ورودی‌های {'، '.join(restricted_years)} است."
-            if restricted_years
-            else "در فایل قوانین، محدودیت ورودی برای این درس ثبت نشده است."
-        )
+
+        # قانون سراسری درس کافی نیست: ممکن است بخشی از ارائه‌ها با ستون
+        # «ورودی مجاز به اخذ» بسته باشند. حکم باید با وضعیت واقعی ارائه‌ها
+        # یکی باشد، وگرنه با یک کوئری دیگر متناقض جواب می‌دهیم.
+        rows = self.match_courses(course_name.split()) if self.courses is not None else []
+        allowed_rows = [
+            row for row in rows if not self._row_years(row) or year in self._row_years(row)
+        ]
+        blocked_rows = [
+            row for row in rows if self._row_years(row) and year not in self._row_years(row)
+        ]
+        if allowed and blocked_rows and not allowed_rows:
+            allowed = False
+
+        if allowed and restricted_years:
+            reason = f"این درس ویژه‌ی ورودی‌های {'، '.join(restricted_years)} است."
+        elif allowed:
+            reason = "در فایل قوانین، محدودیت ورودی برای این درس ثبت نشده است."
+        else:
+            reason = (
+                f"این درس ویژه‌ی ورودی‌های {'، '.join(restricted_years)} است."
+                if restricted_years
+                else "همه‌ی ارائه‌های این درس برای این ورودی بسته است."
+            )
         return {
             "course": course_name,
             "year": year,
             "allowed": allowed,
             "restricted_to": restricted_years,
+            "allowed_rows": allowed_rows,
+            "blocked_rows": blocked_rows,
             "reason": reason,
         }
 

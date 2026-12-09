@@ -6,9 +6,9 @@
 فقط مرتبط‌ترین بخش‌ها انتخاب و با بودجه‌ی مشخص بریده می‌شوند.
 
 متغیرهای محیطی:
-    MAX_CONTEXT_CHARS     سقف کل متن زمینه        (پیش‌فرض: 9000)
-    MAX_PROFESSOR_BLOCKS  حداکثر شناسنامه‌ی استاد  (پیش‌فرض: 3)
-    MAX_COURSE_ROWS       حداکثر ردیف درس          (پیش‌فرض: 8)
+    MAX_CONTEXT_CHARS     سقف کل متن زمینه        (پیش‌فرض: 4000)
+    MAX_PROFESSOR_BLOCKS  حداکثر شناسنامه‌ی استاد  (پیش‌فرض: 2)
+    MAX_COURSE_ROWS       حداکثر ردیف درس          (پیش‌فرض: 5)
 """
 
 from __future__ import annotations
@@ -41,7 +41,11 @@ STOPWORDS = set(
     یکی یه یه‌کم خیلی بچه بچه‌ها بچه ها دوستان کسی کسی‌ میدونه می‌دونه بدونم بگین
     اطلاعات راهنمایی کمک لطفاً دوست داشتم داشتید دارید کردم کردم کدام ای
     کلاس کیه چیه چطور
-    استادی استادیه استادش هستن هستید چجور چجوری بگی بگه کسی بچه""".split()
+    استادی استادیه استادش هستن هستید چجور چجوری بگی بگه کسی بچه
+    هستی هستم هستیم هستن هستید میدی میدم میدین میدیم میده میدن بدن بده بدم
+    میدادی میداد می‌دادی می‌داد دادی داد دادم دادن نمی‌گیرم نمیگیرم بگیر
+    داری داره دارند داشت داشتند باشید باشم باشه باشن بودیم بودید
+    بدهکار درسا درسی درسمه واحدا واحدی چنده چقدر""".split()
 )
 
 
@@ -67,15 +71,45 @@ def normalize(text) -> str:
         text = str(text)
     t = text.translate(_DIGITS)
     t = t.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ").replace("\u200f", " ")
+    # «آ/أ/إ» و «ا» در نوشتن نام درس‌ها جابه‌جا می‌شوند («کارآموزی» و «کاراموزی»).
+    # بی‌یکسان‌شدنشان یعنی پرسش درس به ردیف اشتباه می‌خورد.
+    t = t.replace("آ", "ا").replace("أ", "ا").replace("إ", "ا")
     t = re.sub(r"[^\w\s]", " ", t)
     return re.sub(r"\s+", " ", t).strip().lower()
 
 
+# واژه‌های عددی که بخشی از نام درس‌اند («کارآموزی ۱»، «ریاضی عمومی ۲») نباید
+# با فیلتر «عدد کوتاه» حذف شوند؛ وگرنه پیام درس با درس دیگر یکی می‌شود.
+COURSE_NUMBER_PREFIXES = (
+    "کاراموزی",  # شکل نرمال‌شده‌ی «کارآموزی» (آ → ا)
+    "کارآموزی",
+    "کارگاه",
+    "ریاضی",
+    "آزمایشگاه",
+    "زبان",
+    "تربیت",
+    "فیزیک",
+    "شیمی",
+)
+
+
 def keywords(text: str, min_len: int = 2) -> list[str]:
     out: list[str] = []
-    for tok in normalize(text).split():
-        if len(tok) < min_len or tok in STOPWORDS or (tok.isdigit() and len(tok) < 3):
+    tokens = normalize(text).split()
+    for index, tok in enumerate(tokens):
+        if tok in STOPWORDS:
             continue
+        if tok.isdigit() and len(tok) < 3:
+            # «کارآموزی ۱» ⇒ عدد حفظ شود، ولی «معدل ۱۷» عدد بی‌ربط است.
+            # پذیرش «عددِ بی‌همراه» فقط برای واژه‌های تک‌عددِ واقعی («علی ۲»)
+            # خطرناک است، پس دقیقاً فقط بعد از پیشوندهای شناخته‌شده می‌آید.
+            previous = tokens[index - 1] if index else ""
+            if not any(previous.startswith(prefix) for prefix in COURSE_NUMBER_PREFIXES):
+                continue
+        elif len(tok) < min_len:
+            continue
+        # تک‌رقمی‌ها فقط همراه با پیشوند درس نگه داشته می‌شوند و امتیاز
+        # تطبیق هم بالاست؛ حذفشان از کلیدواژه باعث «اشتباه گرفتن دو درس» می‌شد.
         if tok not in out:
             out.append(tok)
     return out
@@ -400,8 +434,11 @@ class DataStore:
         # حداکثر یک مورد از تطابق متنی قوی) آورده شود تا نویز کم شود.
         named = sorted((s for s in scored if s[0] > 0), key=lambda x: x[0], reverse=True)
         if named:
-            best_name = named[0][0]
-            named = [s for s in named if s[0] >= max(12, best_name * 0.6)]
+            # هر استادی که نامش با واژه‌ای یکتا در پرسش آمده، «صریحاً پرسیده شده»
+            # است — حتی اگر نام استاد دیگری بلندتر باشد و امتیاز بیشتری بگیرد.
+            # آستانه‌ی نسبیِ پیشین، «رضا کارگر» را در «رضا بیات تاجور یا رضا
+            # کارگر» حذف می‌کرد و مقایسه به یک استاد خلاصه می‌شد.
+            named = [s for s in named if s[0] >= 12]
             # بلوک‌هایی که فقط «در ضمن» اسم استاد را دارند (مثل فهرست لینک) حذف می‌شوند
             return [p for _, _, p in named[:limit]], True
 
@@ -411,16 +448,26 @@ class DataStore:
         return [p for _, _, p in keep[:limit]], False
 
     def _course_match_score(self, row: pd.Series, kws: list[str]) -> int:
+        name_tokens = set(normalize(str(row.get("نام درس", ""))).split())
         haystack = normalize(f"{row.get('نام درس', '')} {row.get('استاد', '')}")
         score = 0
         for kw in kws:
-            if kw in haystack:
-                score += 3 if len(kw) >= 4 else 2
+            if kw not in haystack:
+                continue
+            score += 3 if len(kw) >= 4 else 2
+            # عدد درس («کارآموزی ۱» در برابر «کارآموزی ۲») تفاوت را می‌سازد
+            if kw.isdigit() and kw in name_tokens:
+                score += 3
         return score
 
     @staticmethod
     def _course_match_hits(row: pd.Series, kws: list[str]) -> tuple[int, float]:
-        """(تعداد کلیدواژه‌های یافته‌شده، نسبت پوشش نام درس)."""
+        """(تعداد کلیدواژه‌های یافته‌شده، نسبت پوشش نام درس).
+
+        اعداد بخشی از نام درس‌اند («کارآموزی ۱» در برابر «کارآموزی ۲»)؛ اگر
+        «کارآموزی ۲» با «کارآموزی ۱» یکی گرفته شود، دانشجو برنامه‌ی درس
+        اشتباهی می‌بیند. برای همین عدد در نام درس باید عیناً در پرسمان باشد.
+        """
         name_tokens = set(normalize(str(row.get("نام درس", ""))).split())
         haystack = normalize(f"{row.get('نام درس', '')} {row.get('استاد', '')}")
         hits = [kw for kw in kws if kw in haystack]
@@ -428,6 +475,19 @@ class DataStore:
             return len(hits), 0.0
         in_name = [kw for kw in hits if kw in name_tokens]
         return len(hits), len(in_name) / len(name_tokens)
+
+    @staticmethod
+    def _course_number_conflicts(row: pd.Series, kws: list[str]) -> bool:
+        """نام درس عدد دارد ولی پرسمان عدد دیگری خواسته است؟"""
+        name_numbers = set(re.findall(r"\d+", normalize(str(row.get("نام درس", "")))))
+        if not name_numbers:
+            return False
+        query_numbers = set(re.findall(r"\d+", " ".join(kws)))
+        if not query_numbers:
+            # «کارآموزی» بدون عدد هم نامشخص است، ولی نمایش بهترین تطابق
+            # بهتر از سکوت است؛ تنها وقتی عدد صریحاً متفاوت است رد می‌کنیم.
+            return False
+        return not (name_numbers & query_numbers)
 
     def _top_courses(self, kws: list[str], limit: int) -> list[pd.Series]:
         if self.courses is None or not kws:
@@ -443,7 +503,30 @@ class DataStore:
             if hits >= 2 or coverage >= 0.5 or len(kws) <= 1:
                 scored.append((score, row))
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [row for _, row in scored[:limit]]
+
+        # پرسش با عدد درس («کارآموزی ۱») باید ردیف درست را جلو بیندازد، نه
+        # ردیفی که فقط عددی مشترک دارد («احتمال ۱»). تعارض عدد صریح، ردیف را
+        # فقط وقتی کنار می‌گذارد که تطابق عددی دیگری وجود داشته باشد.
+        has_number_match = any(
+            self._course_has_number(row, kws) and not self._course_number_conflicts(row, kws)
+            for _, row in scored
+        )
+        if has_number_match:
+            preferred = [
+                (score, row)
+                for score, row in scored
+                if self._course_has_number(row, kws) and not self._course_number_conflicts(row, kws)
+            ]
+            if preferred:
+                return [row for _, row in preferred[:limit]]
+
+        return [row for _, row in scored if not self._course_number_conflicts(row, kws)][:limit]
+
+    @staticmethod
+    def _course_has_number(row: pd.Series, kws: list[str]) -> bool:
+        """آیا عدد صریح پرسمان عیناً در نام این درس هم هست؟"""
+        name_tokens = set(normalize(str(row.get("نام درس", ""))).split())
+        return any(kw.isdigit() and kw in name_tokens for kw in kws)
 
     # ---------- بررسی قطعی مجاز بودن درس (بدون اتکا به مدل)
 
