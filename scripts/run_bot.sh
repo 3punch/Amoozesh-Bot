@@ -8,14 +8,14 @@
 #    با کد تازه فوراً فعال شود.
 #
 # متغیرها:
-#   BOT_RUN_MINUTES   چند دقیقه ربات polling کند (پیش‌فرض 320)
-#   BOT_JOB_MINUTES   کل عمر این job (پیش‌فرض 335؛ سقف Actions = 360)
+#   BOT_RUN_MINUTES   چند دقیقه ربات polling کند (پیش‌فرض 325)
+#   BOT_JOB_MINUTES   کل عمر این job (پیش‌فرض 340؛ سقف Actions = 360)
 #   CHECK_UPDATES     "1" = خروج در صورت وجود کامیت جدید روی main
 
 set -u
 
-BOT_RUN_MINUTES="${BOT_RUN_MINUTES:-320}"
-BOT_JOB_MINUTES="${BOT_JOB_MINUTES:-335}"
+BOT_RUN_MINUTES="${BOT_RUN_MINUTES:-325}"
+BOT_JOB_MINUTES="${BOT_JOB_MINUTES:-340}"
 CHECK_UPDATES="${CHECK_UPDATES:-1}"
 
 job_deadline=$(( $(date +%s) + BOT_JOB_MINUTES * 60 ))
