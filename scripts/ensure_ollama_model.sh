@@ -26,9 +26,19 @@ fail() {
   exit 1
 }
 
-command -v ollama >/dev/null 2>&1 || fail \
-  "Ollama روی runner نصب نیست. ابتدا Ollama را نصب و سرویس آن را راه‌اندازی کن."
 command -v curl >/dev/null 2>&1 || fail "curl روی runner پیدا نشد."
+
+# اگر Ollama نصب نیست، روی لینوکس خودکار نصب می‌شود (مثل runner مهمان GitHub).
+if ! command -v ollama >/dev/null 2>&1; then
+  if [ "$(uname -s)" = "Linux" ]; then
+    info "Ollama نصب نیست؛ در حال نصب…"
+    timeout 300 bash -c 'curl -fsSL --max-time 120 https://ollama.com/install.sh | sh' || fail \
+      "نصب خودکار Ollama ناموفق بود. آن را دستی نصب کن: https://ollama.com/download"
+  else
+    fail "Ollama روی این سیستم نصب نیست. ابتدا Ollama را نصب و سرویس آن را راه‌اندازی کن."
+  fi
+fi
+command -v ollama >/dev/null 2>&1 || fail "Ollama بعد از نصب پیدا نشد."
 
 # ---------------------------------------------------------------- سخت‌افزار
 
@@ -98,7 +108,7 @@ if [ "$free_gib" -lt "$MIN_DISK_GIB" ]; then
   fail "فضای آزاد ${free_gib}GiB است؛ برای دانلود Inkling 2 Mini حداقل ${MIN_DISK_GIB}GiB لازم است."
 fi
 info "دانلود یک‌باره‌ی «$MODEL_NAME» شروع شد (فضای آزاد: ${free_gib}GiB)…"
-ollama pull "$MODEL_NAME"
+timeout 600 ollama pull "$MODEL_NAME" || fail "دانلود مدل «$MODEL_NAME» ناموفق بود یا بیش از حد طول کشید."
 
 ollama show "$MODEL_NAME" >/dev/null 2>&1 || fail \
   "مدل «$MODEL_NAME» بعد از دانلود در Ollama دیده نمی‌شود."

@@ -31,7 +31,14 @@ python -m pip install -e ".[dev]"
 python EntekhabVahedBot.py
 ```
 
-پاسخ سریع بدون Ollama نیز کار می‌کند. برای تحلیل محلی، Ollama را اجرا و مدل تنظیم‌شده در `MODEL_NAME` را دریافت کنید؛ یا برای تحلیل API، کلید را در `API_KEY` قرار دهید.
+پاسخ سریع بدون Ollama نیز کار می‌کند. برای تحلیل محلی، Ollama را اجرا و مدل تنظیم‌شده در `MODEL_NAME` را دریافت کنید؛ یا برای تحلیل با Dahl API، کلید را در `API_KEY` (یا `DAHL_API_KEY`) قرار دهید. پیش‌فرض‌ها روی سرور و مدل Dahl تنظیم‌اند:
+
+```
+API_BASE_URL=https://inference.dahl.global/v1
+API_MODEL=deepseek-ai/DeepSeek-V4-Flash-0731
+```
+
+«تحلیل با مدل» (`/deep` و دکمه‌ی زیر پاسخ) اول مدل محلی Ollama را استفاده می‌کند. اگر Ollama یا مدل محلی در دسترس نباشد و کلید Dahl تنظیم شده باشد، از Dahl استفاده می‌کند. برای اجرای ربات در GitHub Actions، کلید را در Secret مخزن با نام `DAHL_API_KEY` بگذارید. workflow ربات Ollama و مدل سبک `qwen2.5:3b` را برای تحلیل محلی روی runner مهمان نصب می‌کند.
 
 ## اجرا با Docker Compose
 

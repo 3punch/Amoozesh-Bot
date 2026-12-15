@@ -3,11 +3,12 @@ name: Run Telegram Bot 24/7
 # ربات روی runner مهمان GitHub (ubuntu-latest) اجرا می‌شود تا همیشه در دسترس باشد؛
 # پاسخ سریع از داده‌های قطعی هیچ نیازی به مدل و Ollama ندارد.
 #
-# مدل محلی Inkling 2 Mini حدود ۲۰ گیگابایت دیسک و حداقل ۳۲ گیگابایت RAM/VRAM
-# می‌خواهد و روی runner مهمان GitHub جا نمی‌شود؛ پس مرحله‌ی مدل اختیاری است و فقط
-# با متغیر مخزن LOCAL_MODEL=1 اجرا می‌شود (همراه با برگرداندن runs-on به
-# [self-hosted, amoozesh-bot] روی ماشین شخصی). نبودن مدل ربات را متوقف نمی‌کند:
-# پاسخ‌های سریع کار می‌کنند و /deep همان پاسخ داده را با یادآوری نبود مدل می‌دهد.
+# برای «تحلیل با مدل» محلی، Ollama روی همان runner مهمان نصب و مدل سبک qwen2.5:3b
+# (حدود ۱.۹ گیگابایت) دانلود می‌شود. runner مهمان GitHub دیسک محدودی دارد
+# (حدود ۱۴ گیگابایت) و ممکن است مخزن خصوصی باشد (۸ گیگابایت RAM)؛ مدل ۷b
+# هم دیسک و هم RAM را به مرز می‌رساند. مرحله‌ی مدل اختیاری است و نبودش ربات را
+# متوقف نمی‌کند: پاسخ‌های سریع کار می‌کنند و اگر کلید Dahl هم باشد، تحلیل با
+# مدل از API انجام می‌شود.
 #
 # cron هر ۶ ساعت یک run در صف می‌گذارد. سقف عمر هر job در GitHub Actions
 # شش ساعت است، پس عمر job طوری تنظیم شده که کمی پیش از آن (با حاشیه‌ی setup و
@@ -47,8 +48,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355          # سقف Actions برای هر job = ۳۶۰ دقیقه؛ ۵ دقیقه حاشیه
     env:
-      # مدل باز locally؛ بدون API_KEY و بدون مسیر ابری.
-      MODEL_NAME: inkling-2-mini
+      # مدل محلی که روی runner مهمان GitHub جا می‌شود.
+      MODEL_NAME: qwen2.5:3b
+      # --- تحلیل با مدل از طریق Dahl API (کلید در Secret مخزن: DAHL_API_KEY)
+      # اگر Secret نباشد، API_KEY خالی می‌ماند و ربات مثل قبل محلی است.
+      API_KEY: ${{ secrets.DAHL_API_KEY }}
+      API_BASE_URL: https://inference.dahl.global/v1
+      API_MODEL: deepseek-ai/DeepSeek-V4-Flash-0731
+      ENABLE_CLOUD_API: "1"
       # "0" = پاسخ فوری از داده‌های قطعی (بدون جمع‌بندی خودکار مدل).
       MODEL_SUMMARY: "0"
       # "1" = دکمه‌ی «🧠 تحلیل با مدل» زیر پاسخ + دستور /deep فعال باشد.
@@ -136,12 +143,15 @@ jobs:
             gh issue close "$num"
           fi
 
-      # مدل در پوشه‌ی دائمی Ollama روی runner شخصی می‌ماند و فقط بار اول دانلود
-      # می‌شود. روی runner مهمان GitHub به‌طور پیش‌فرض رد می‌شود؛ نبود مدل نباید
-      # ربات را از کار بیندازد، پس خطای این مرحله هم job را نمی‌شکند.
+      # Ollama و مدل محلی را آماده می‌کند تا دکمه‌ی «تحلیل با مدل» کار کند.
+      # نبود مدل نباید ربات را از کار بیندازد، پس خطای این مرحله job را نمی‌شکند.
       - name: Ensure local model is available (optional)
-        if: vars.LOCAL_MODEL == '1'
         continue-on-error: true
+        timeout-minutes: 15
+        env:
+          MODEL_NAME: qwen2.5:3b
+          MIN_MEMORY_GIB: "6"
+          MIN_DISK_GIB: "4"
         run: bash scripts/ensure_ollama_model.sh
 
       - name: Check token secret

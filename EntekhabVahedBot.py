@@ -769,30 +769,48 @@ async def on_startup(app) -> None:
             "ساخته می‌شوند؛ نیازی به Ollama نیست."
         )
         return
+    def enable_api_fallback() -> bool:
+        """اگر مدل محلی نبود ولی کلید API هست، تحلیل با مدل را از API فعال کن."""
+        if DEEP_ENABLED and api_llm.enabled() and not MODEL_SUMMARY:
+            global MODEL_READY
+            MODEL_READY = True
+            log.info(
+                "حالت «تحلیل با مدل» از طریق API «%s» فعال شد (دکمه‌ی زیر پاسخ + /deep).",
+                api_llm.model_label(),
+            )
+            return True
+        return False
+
     if not llm.server_reachable():
         # رانر مهمان Ollama ندارد؛ انتظار طولانی فقط راه‌اندازی ربات را
         # عقب می‌اندازد و کاربر هم تا آن موقع بی‌پاسخ می‌ماند.
         log.info(
-            "سرویس Ollama روی %s بالا نیست ⇒ حالت مدل غیرفعال می‌ماند و "
-            "پاسخ‌ها فوری از داده ساخته می‌شوند.",
+            "سرویس Ollama روی %s بالا نیست.",
             llm.OLLAMA_HOST,
         )
+        if not enable_api_fallback():
+            log.info("حالت مدل غیرفعال می‌ماند و پاسخ‌ها فوری از داده ساخته می‌شوند.")
         return
     if not llm.wait_for_server(timeout=120):
-        log.error("سرویس Ollama در %s بالا نیامد؛ حالت مدل غیرفعال می‌ماند.", llm.OLLAMA_HOST)
+        log.error("سرویس Ollama در %s بالا نیامد.", llm.OLLAMA_HOST)
+        if not enable_api_fallback():
+            log.error("حالت مدل غیرفعال می‌ماند.")
         return
     log.info("سرویس Ollama در دسترس است (%s).", llm.OLLAMA_HOST)
     if not llm.model_is_available():
         log.error(
-            "مدل «%s» نصب نیست (ollama pull %s)؛ حالت مدل غیرفعال می‌ماند.",
+            "مدل «%s» نصب نیست (ollama pull %s).",
             llm.MODEL_NAME,
             llm.MODEL_NAME,
         )
+        if not enable_api_fallback():
+            log.error("حالت مدل غیرفعال می‌ماند.")
         return
-    log.info("مدل «%s» آماده است؛ در حال بارگذاری در حافظه…", llm.MODEL_NAME)
-    await asyncio.to_thread(llm.preload)
     MODEL_READY = True
-    log.info("حالت «تحلیل با مدل» فعال شد (دکمه‌ی زیر پاسخ + /deep).")
+    log.info("حالت «تحلیل با مدل» محلی فعال شد (دکمه‌ی زیر پاسخ + /deep).")
+    # بارگذاری مدل در حافظه پس‌زمینه انجام می‌شود تا شروع ربات منتظر آن نماند.
+    log.info("مدل «%s» در پس‌زمینه در حال بارگذاری در حافظه است.", llm.MODEL_NAME)
+    app.create_task(asyncio.to_thread(llm.preload))
 
 
 POLL_RETRY_DELAYS = (5, 15, 30, 60, 120, 300)

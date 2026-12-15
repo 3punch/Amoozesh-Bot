@@ -331,13 +331,31 @@ def verify_analysis_text(text: str, context: str) -> tuple[bool, str]:
 # ---------------------------------------------------------------- اجرا
 
 
+def _local_ready() -> bool:
+    """آیا Ollama محلی در دسترس است و مدل تنظیم‌شده را دارد؟"""
+    return llm.server_reachable(timeout=2) and llm.model_is_available(timeout=2)
+
+
+def _uses_cloud(provider: str) -> bool:
+    """آیا این درخواست از API (Dahl) می‌رود؟
+
+    مسیر «تحلیل با مدل» (deep/local) اول مدل محلی Ollama را ترجیح می‌دهد؛ فقط
+    اگر مدل محلی در دسترس نباشد و کلید API تنظیم شده باشد از API استفاده می‌کند.
+    """
+    if provider == "api":
+        return True
+    if provider in ("deep", "local"):
+        return api_llm.enabled() and not _local_ready()
+    return False
+
+
 def provider_label(provider: str) -> str:
-    return api_llm.model_label() if provider == "api" else llm.MODEL_NAME
+    return api_llm.model_label() if _uses_cloud(provider) else llm.MODEL_NAME
 
 
 def _generate(provider: str, messages: list[dict]) -> str:
     """درخواست را به مدل محلی یا سرویس ابری می‌فرستد (یکسان‌سازی‌شده)."""
-    if provider == "api":
+    if _uses_cloud(provider):
         return api_llm.generate(
             messages,
             max_tokens=api_llm.API_MAX_TOKENS,
@@ -411,6 +429,6 @@ def analyze(store, query: str, provider: str = "local") -> dict:
         "raw": raw,
         "model": provider_label(provider),
         "provider": provider,
-        "stats": dict(api_llm.LAST_STATS if provider == "api" else llm.LAST_STATS),
+        "stats": dict(api_llm.LAST_STATS if _uses_cloud(provider) else llm.LAST_STATS),
     }
     return result

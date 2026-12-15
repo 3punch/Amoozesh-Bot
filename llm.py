@@ -83,9 +83,9 @@ def wait_for_server(timeout: int = 180, interval: float = 2.0) -> bool:
     return False
 
 
-def model_is_available() -> bool:
+def model_is_available(timeout: int = 10) -> bool:
     try:
-        r = requests.get(f"{OLLAMA_HOST}/api/tags", timeout=10)
+        r = requests.get(f"{OLLAMA_HOST}/api/tags", timeout=timeout)
         r.raise_for_status()
         names = {m.get("name", "") for m in r.json().get("models", [])}
     except (requests.RequestException, ValueError):
@@ -186,7 +186,7 @@ def preload() -> bool:
                 "keep_alive": KEEP_ALIVE,
                 "options": {"num_predict": 8, "num_ctx": 512},
             },
-            timeout=LLM_TIMEOUT,
+            timeout=min(LLM_TIMEOUT, 120),
         )
         return True
     except requests.RequestException:

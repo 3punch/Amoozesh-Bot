@@ -38,8 +38,8 @@ class LLMProviderSettings(BaseModel):
     think: bool = False
 
     api_key: str | None = None
-    api_model: str = Field(default="qwen/qwen-2.5-72b-instruct", min_length=1)
-    api_base_url: str = Field(default="https://openrouter.ai/api/v1", min_length=1)
+    api_model: str = Field(default="deepseek-ai/DeepSeek-V4-Flash-0731", min_length=1)
+    api_base_url: str = Field(default="https://inference.dahl.global/v1", min_length=1)
     api_timeout: int = Field(default=120, gt=0)
     api_max_tokens: int = Field(default=700, gt=0, le=4096)
 
@@ -127,11 +127,12 @@ def load_settings() -> BotSettings:
             think=os.getenv("THINK", "0") == "1",
             api_key=(
                 os.getenv("API_KEY")
+                or os.getenv("DAHL_API_KEY")
                 or os.getenv("OPENROUTER_API_KEY")
                 or os.getenv("OPENAI_API_KEY")
             ),
-            api_model=os.getenv("API_MODEL", "qwen/qwen-2.5-72b-instruct"),
-            api_base_url=os.getenv("API_BASE_URL", "https://openrouter.ai/api/v1"),
+            api_model=os.getenv("API_MODEL", "deepseek-ai/DeepSeek-V4-Flash-0731"),
+            api_base_url=os.getenv("API_BASE_URL", "https://inference.dahl.global/v1"),
             api_timeout=int(os.getenv("API_TIMEOUT", "120")),
             api_max_tokens=int(os.getenv("API_MAX_TOKENS", "700")),
         ),

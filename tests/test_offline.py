@@ -943,11 +943,11 @@ def test_workflows():
         "اجرای ربات به runner شخصی گره نخورده است",
         "runs-on: [self-hosted, amoozesh-bot]" not in yml,
     )
-    check("مدل پیش‌فرض Inkling 2 Mini است", "MODEL_NAME: inkling-2-mini" in yml)
+    check("مدل محلی سبک مناسب runner مهمان انتخاب شده", "MODEL_NAME: qwen2.5:3b" in yml)
     check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)
     check("مدل از کش محدود GitHub بازیابی نمی‌شود", "actions/cache" not in yml)
     check("تست آفلاین مسیر را نمی‌بندد (ربات همیشه بالا می‌آید)", "continue-on-error: true" in yml)
-    check("جدول زمانی با آفست خلاف ترافیک (دقیقه ۱۷)", "'17 */5 * * *'" in yml)
+    check("جدول زمانی با آفست خلاف ترافیک (دقیقه ۱۷)", "'17 */6 * * *'" in yml)
     check("push مستندات ربات را ری‌استارت نمی‌کند", "paths-ignore" in yml)
     check(
         "آماده‌سازی مدل از اسکریپت دائمی runner استفاده می‌کند",
@@ -955,7 +955,7 @@ def test_workflows():
     )
     check(
         "مرحله‌ی مدل اختیاری است و نبودش ربات را متوقف نمی‌کند",
-        "if: vars.LOCAL_MODEL == '1'" in yml and "continue-on-error: true" in yml,
+        "ensure_ollama_model.sh" in yml and "continue-on-error: true" in yml,
     )
 
     helper = pathlib.Path("scripts/ensure_ollama_model.sh").read_text(encoding="utf-8")
@@ -1039,7 +1039,7 @@ def test_api_provider():
     api_llm.API_KEY = "test-key"
     api_llm.API_MODEL = "test/model-1"
     try:
-        check("شناسه‌ی پیش‌فرض OpenRouter معتبر است", "qwen-2.5-72b-instruct" in old[2])
+        check("شناسه‌ی پیش‌فرض Dahl معتبر است", "DeepSeek-V4-Flash" in old[2])
         check("پیش‌فرض محلی: کلید به‌تنهایی API را فعال نمی‌کند", not api_llm.enabled())
         api_llm.CLOUD_API_ENABLED = True
         check("با فعال‌سازی صریح و کلید، API برای تست فعال است", api_llm.enabled())
@@ -1086,14 +1086,27 @@ def test_api_provider():
 
         # --- مسیر تحلیل با API در deep.py (اعتبارسنجی هم اجرا می‌شود)
         import deep
+        import llm
         from retrieval import DataStore
 
         api_llm.API_KEY = "test-key"
+        old_ollama_host = llm.OLLAMA_HOST
+        llm.OLLAMA_HOST = "http://127.0.0.1:9"  # مطمئن شویم Ollama محلی در دسترس نیست
         store = DataStore(".")
         result = deep.analyze(store, "غلامیان یا تهرانیان؟", provider="api")
         check("تحلیل با API ساخته شد", result["ok"], result["reason"])
         check("برچسب مدل از API می‌آید", result["model"] == "test/model-1", result["model"])
         check("provider در خروجی ثبت شد", result["provider"] == "api")
+
+        # مسیر «تحلیل با مدل» (deep) هم با کلید API، از همان API استفاده می‌کند.
+        deep_via_api = deep.analyze(store, "غلامیان یا تهرانیان؟", provider="deep")
+        check("تحلیل با مدل از طریق API ساخته شد", deep_via_api["ok"], deep_via_api["reason"])
+        check(
+            "برچسب مدل در مسیر deep از API می‌آید",
+            deep_via_api["model"] == "test/model-1",
+            deep_via_api["model"],
+        )
+        check("provider در مسیر deep حفظ شد", deep_via_api["provider"] == "deep")
 
         FakeOpenAI.mode = "401"
         failed = deep.analyze(store, "غلامیان یا تهرانیان؟", provider="api")
@@ -1110,6 +1123,7 @@ def test_api_provider():
             api_llm.API_MODEL,
             api_llm.CLOUD_API_ENABLED,
         ) = old
+        llm.OLLAMA_HOST = old_ollama_host
         server.shutdown()
 
 
@@ -1286,7 +1300,8 @@ def test_rate_limits_in_bot():
             )
             check("سهمیه‌ی API هم گارد دارد", "سهمیه‌ی امروزت" in cq_api.edits[-1])
 
-            # خطای زیرساخت ⇒ سهمیه برمی‌گردد
+            # خطای زیرساخت ⇒ سهمیه برمی‌گردد (برای تست مدل محلی، مسیر API خاموش)
+            api_llm.CLOUD_API_ENABLED = False
             bot.QUOTA.reset(88)
             original_generate = llm.generate
 
@@ -1389,7 +1404,10 @@ def isolate_environment() -> None:
     import tempfile
 
     os.environ.pop("API_KEY", None)
+    os.environ.pop("DAHL_API_KEY", None)
     os.environ.pop("OPENROUTER_API_KEY", None)
+    # تست‌ها نباید به فعال بودن API ابری وابسته باشند.
+    os.environ["ENABLE_CLOUD_API"] = "0"
     os.environ["QUOTA_PERSIST"] = "0"
     os.environ.pop("GITHUB_TOKEN", None)
     os.environ.pop("GITHUB_REPOSITORY", None)

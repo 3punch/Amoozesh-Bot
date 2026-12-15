@@ -9,11 +9,12 @@
 دکمه‌ی API در ربات نمایش داده نمی‌شود.
 
 متغیرهای محیطی:
-    API_KEY        کلید سرویس (اگر خالی باشد، API غیرفعال است)
-    API_MODEL      نام مدل                        (پیش‌فرض: qwen/qwen-2.5-72b-instruct)
-    API_BASE_URL   آدرس سازگار با OpenAI          (پیش‌فرض: https://openrouter.ai/api/v1)
+    API_KEY / DAHL_API_KEY  کلید سرویس (اگر خالی باشد، API غیرفعال است)
+    API_MODEL      نام مدل                        (پیش‌فرض: deepseek-ai/DeepSeek-V4-Flash-0731)
+    API_BASE_URL   آدرس سازگار با OpenAI          (پیش‌فرض: https://inference.dahl.global/v1)
     API_TIMEOUT    مهلت هر درخواست (ثانیه)        (پیش‌فرض: 120)
     API_MAX_TOKENS حداکثر توکن پاسخ               (پیش‌فرض: 700)
+    ENABLE_CLOUD_API  فعال بودن API با وجود کلید  (پیش‌فرض: 1؛ "0" = همیشه خاموش)
 
 هر سرویس سازگار با OpenAI کار می‌کند؛ کافی است سه متغیر را عوض کنی
 (مثلاً Together، Groq، DeepSeek، یا یک gateway داخلی).
@@ -27,17 +28,20 @@ import time
 import requests
 
 API_KEY = (
-    os.getenv("API_KEY") or os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY") or ""
+    os.getenv("API_KEY")
+    or os.getenv("DAHL_API_KEY")
+    or os.getenv("OPENROUTER_API_KEY")
+    or os.getenv("OPENAI_API_KEY")
+    or ""
 ).strip()
-API_MODEL = os.getenv("API_MODEL", "qwen/qwen-2.5-72b-instruct").strip()
-API_BASE_URL = os.getenv("API_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+API_MODEL = os.getenv("API_MODEL", "deepseek-ai/DeepSeek-V4-Flash-0731").strip()
+API_BASE_URL = os.getenv("API_BASE_URL", "https://inference.dahl.global/v1").rstrip("/")
 API_TIMEOUT = int(os.getenv("API_TIMEOUT", "120"))
 API_MAX_TOKENS = int(os.getenv("API_MAX_TOKENS", "700"))
 APP_URL = os.getenv("APP_URL", "https://github.com")
 APP_NAME = os.getenv("APP_NAME", "Amoozesh-Bot")
-# ربات به‌صورت پیش‌فرض کاملاً محلی است. این کلید فقط برای سازگاری با ابزارهای
-# قدیمی و تست واحد کلاینت است؛ workflow ربات هرگز آن را فعال نمی‌کند.
-CLOUD_API_ENABLED = os.getenv("ENABLE_CLOUD_API", "0") == "1"
+# با وجود کلید، مسیر API (Dahl) فعال است؛ برای خاموش کردن صریح، ENABLE_CLOUD_API=0.
+CLOUD_API_ENABLED = os.getenv("ENABLE_CLOUD_API", "1") == "1"
 
 LAST_STATS: dict = {}
 LAST_ERROR = ""
@@ -48,10 +52,7 @@ class APIError(RuntimeError):
 
 
 def enabled() -> bool:
-    """مسیر ابری فقط با فعال‌سازی صریح و داشتن کلید روشن می‌شود.
-
-    ربات و workflow آن هر دو محلی‌اند؛ مقدار پیش‌فرض همیشه False است.
-    """
+    """مسیر ابری وقتی روشن است که کلید تنظیم شده و ENABLE_CLOUD_API خاموش نشده باشد."""
     return CLOUD_API_ENABLED and bool(API_KEY)
 
 
