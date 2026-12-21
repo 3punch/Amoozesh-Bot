@@ -27,6 +27,7 @@ import deep
 import fallback
 import llm
 import quota
+import reactions
 from prompts import FALLBACK_MESSAGE, GREETING, build_messages
 from retrieval import DataStore
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -196,6 +197,22 @@ async def _reply_safely(message, text: str, reply_markup=None) -> None:
         await message.reply_text(FALLBACK_MESSAGE)
     except TelegramError:
         log.exception("ارسال پیام جایگزین هم ناموفق بود.")
+
+
+async def _react_to_message(message, bot, emoji: str | None) -> None:
+    """روی پیام پرسش واکنش می‌زند؛ نبود مجوز/API هرگز پاسخ اصلی را متوقف نمی‌کند."""
+    setter = getattr(bot, "set_message_reaction", None)
+    message_id = getattr(message, "message_id", None)
+    chat_id = getattr(message, "chat_id", None)
+    if chat_id is None:
+        chat_id = getattr(getattr(message, "chat", None), "id", None)
+    if not emoji or not callable(setter) or chat_id is None or message_id is None:
+        return
+    try:
+        await setter(chat_id=chat_id, message_id=message_id, reaction=[emoji])
+    except Exception as exc:
+        # واکنش جنبه‌ی تزئینی دارد؛ هیچ خطایی نباید پاسخ اصلی را به fallback ببرد.
+        log.debug("واکنش تلگرام %s ثبت نشد: %s", emoji, exc)
 
 
 def is_replacement_update(update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -666,6 +683,9 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
     )
 
     facts = fallback.answer(STORE, user_text)
+    if facts:
+        emoji = reactions.reaction_for_query(STORE, user_text, facts)
+        await _react_to_message(update.message, context.bot, emoji)
 
     # در حالت پیش‌فرض (MODEL_SUMMARY=0) مدل هیچ‌وقت صدا زده نمی‌شود: پاسخ فوری و
     # دقیق از داده‌ها می‌آید و سوال بی‌ربط هم بلافاصله راهنما می‌گیرد.
