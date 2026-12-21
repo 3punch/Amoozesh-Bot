@@ -30,7 +30,13 @@ import quota
 import reactions
 from prompts import FALLBACK_MESSAGE, GREETING, build_messages
 from retrieval import DataStore
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    Update,
+)
 from telegram.constants import ChatAction
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
@@ -74,6 +80,10 @@ PENDING_BASELINE: int | None = None  # آخرین update_id دیده‌شده پ
 BASELINE_PENDING_THRESHOLD = int(os.getenv("BASELINE_PENDING_THRESHOLD", "20") or 20)
 
 DEEP_BUTTON = "🔓 تحلیل بدون سانسور"
+UNCENSORED_MENU_BUTTON = "🔓 تحلیل بدون سانسور"
+UNCENSORED_CANCEL_BUTTON = "✖️ لغو"
+UNCENSORED_WAIT_KEY = "uncensored_question_started_at"
+UNCENSORED_WAIT_TTL = 10 * 60
 API_BUTTON = "⚡ تحلیل با API"
 PENDING_TTL = 30 * 60  # دکمه‌ی هر پاسخ نیم ساعت معتبر است
 PENDING_MAX = 400  # سقف دکمه‌های فعال (جلوگیری از رشد حافظه)
@@ -297,7 +307,11 @@ def is_addressed_to_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> b
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message and await _maybe_replacement(update, context):
         return
-    await _reply_safely(update.message, GREETING)
+    text = GREETING
+    keyboard = quick_action_keyboard(getattr(update.message.chat, "type", None))
+    if keyboard:
+        text += "\n\n🔓 از دکمه‌ی پایین چت هم می‌تونی هر سؤال تازه‌ای را مستقیم برای تحلیل بفرستی."
+    await _reply_safely(update.message, text, reply_markup=keyboard)
 
 
 def can_offer_deep() -> bool:
@@ -308,6 +322,18 @@ def can_offer_deep() -> bool:
 def can_offer_api() -> bool:
     """دکمه‌ی API فقط وقتی کلید تنظیم شده باشد."""
     return api_llm.enabled()
+
+
+def quick_action_keyboard(chat_type: str | None = None) -> ReplyKeyboardMarkup | None:
+    """منوی ثابت پایین گفت‌وگوی خصوصی؛ فقط وقتی مدل واقعاً آماده است."""
+    if (chat_type is not None and chat_type != "private") or not can_offer_deep():
+        return None
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton(UNCENSORED_MENU_BUTTON)], [KeyboardButton(UNCENSORED_CANCEL_BUTTON)]],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="سؤال استاد یا درس را بنویس…",
+    )
 
 
 def quota_line(user_id) -> str:
@@ -574,10 +600,13 @@ async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind
 
 
 async def _deep_command_inner(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    kind: str,
+    question_override: str | None = None,
 ) -> None:
     command = "/deep" if kind == "deep" else "/api"
-    question = " ".join(context.args or []).strip()
+    question = question_override or " ".join(context.args or []).strip()
     if not question:
         await update.message.reply_text(
             f"متن پرسش را بعد از دستور بنویس؛ مثال:\n{command} غلامیان یا تهرانیان؟"
@@ -657,6 +686,42 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
     if context.bot.username:
         user_text = user_text.replace(f"@{context.bot.username}", " ").strip()
     if not user_text:
+        return
+
+    user_data = getattr(context, "user_data", None)
+    waiting_since = user_data.get(UNCENSORED_WAIT_KEY) if isinstance(user_data, dict) else None
+    if waiting_since and time.time() - waiting_since > UNCENSORED_WAIT_TTL:
+        user_data.pop(UNCENSORED_WAIT_KEY, None)
+        waiting_since = None
+
+    if user_text == UNCENSORED_CANCEL_BUTTON:
+        if isinstance(user_data, dict):
+            user_data.pop(UNCENSORED_WAIT_KEY, None)
+        await _reply_safely(
+            update.message, "باشه، لغو شد. هر وقت خواستی از دکمه‌ی تحلیل استفاده کن."
+        )
+        return
+
+    if user_text == UNCENSORED_MENU_BUTTON:
+        if not can_offer_deep():
+            await _reply_safely(
+                update.message,
+                "مدل تحلیل فعلاً آماده نیست؛ پاسخ‌های سریع داده‌محور همچنان کار می‌کنند.",
+            )
+            return
+        if isinstance(user_data, dict):
+            user_data[UNCENSORED_WAIT_KEY] = time.time()
+        await _reply_safely(
+            update.message,
+            "سؤال درباره‌ی استاد یا درس را بفرست تا همان را با تحلیل بدون سانسور بررسی کنم.\n"
+            "این درخواست تا ۱۰ دقیقه منتظر می‌ماند.",
+            reply_markup=quick_action_keyboard(getattr(update.message.chat, "type", None)),
+        )
+        return
+
+    if waiting_since:
+        user_data.pop(UNCENSORED_WAIT_KEY, None)
+        await _deep_command_inner(update, context, "deep", question_override=user_text)
         return
 
     try:
