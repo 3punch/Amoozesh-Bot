@@ -37,7 +37,7 @@ GREETING = (
     "• غلامیان یا تهرانیان؟\n"
     "\n"
     "⚡ پاسخ‌ها فوری از داده ساخته می‌شوند. برای تحلیل عمیق‌تر، دکمه‌ی زیر پاسخ را بزن:\n"
-    "• 🧠 تحلیل با Inkling 2 Mini — ۳ بار در روز برای هر کاربر\n"
+    "• 🔓 تحلیل بدون سانسور با مدل محلی — ۳ بار در روز برای هر کاربر\n"
     "یا مستقیم بنویس: /deep سوال"
 )
 
@@ -45,7 +45,7 @@ GREETING = (
 def build_messages(query: str, context: str) -> list[dict]:
     user = query
     # Qwen3 در حالت فکر نکردن باید /no_think ببیند، وگرنه استدلال طولانی می‌نویسد.
-    # Inkling 2 Mini از پارامتر استاندارد think در Ollama استفاده می‌کند.
+    # در صورت فعال‌بودن مدل‌های thinking، گزینه‌ی THINK رفتار بخش استدلال را کنترل می‌کند.
     if llm.is_thinking_model() and not llm.THINK:
         user = f"{query}\n/no_think"
     return [

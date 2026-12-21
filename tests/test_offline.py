@@ -828,7 +828,11 @@ def test_deep_end_to_end():
             len(cq.edits) == 2 and "در حال تحلیل" in cq.edits[0],
             str(cq.edits[:1]),
         )
-        check("تحلیل مدل جایگزین شد", "🧠 تحلیل مدل" in cq.edits[-1], cq.edits[-1][:60])
+        check(
+            "تحلیل بدون سانسور جایگزین شد",
+            "🔓 تحلیل بدون سانسور" in cq.edits[-1],
+            cq.edits[-1][:60],
+        )
         check("خروجی، فهم مدل است نه فهرست داده", "کم‌ریسک‌تری" in cq.edits[-1])
         check("داده‌ی پایه برای شفافیت ضمیمه شد", "📊 داده‌ی پایه" in cq.edits[-1])
         check(
@@ -868,7 +872,7 @@ def test_deep_end_to_end():
         )
         check(
             "/deep مستقیم تحلیل می‌دهد",
-            "🧠 تحلیل مدل" in msg_cmd.placeholders[-1].text,
+            "🔓 تحلیل بدون سانسور" in msg_cmd.placeholders[-1].text,
             msg_cmd.placeholders[-1].text[:60],
         )
 
@@ -906,7 +910,7 @@ def test_deep_end_to_end():
         off_text = msg_off.placeholders[-1].text
         check(
             "‎/deep بدون مدل پاسخ سریع می‌دهد",
-            "حالت مدل روی این اجرا فعال نیست" in off_text,
+            "مدل محلیِ تحلیل بدون سانسور" in off_text,
             off_text[:60],
         )
 
@@ -943,9 +947,13 @@ def test_workflows():
         "اجرای ربات به runner شخصی گره نخورده است",
         "runs-on: [self-hosted, amoozesh-bot]" not in yml,
     )
-    check("مدل محلی سبک مناسب runner مهمان انتخاب شده", "MODEL_NAME: qwen2.5:3b" in yml)
+    check(
+        "مدل Heretic برای تحلیل بدون سانسور تنظیم شده",
+        "MODEL_NAME: hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M" in yml,
+    )
+    check("تحلیل بدون سانسور به مدل محلی محدود است", 'UNCENSORED_LOCAL_ONLY: "1"' in yml)
     check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)
-    check("مدل از کش محدود GitHub بازیابی نمی‌شود", "actions/cache" not in yml)
+    check("مدل محلی برای اجراهای بعدی cache می‌شود", "actions/cache@v4" in yml)
     check("تست آفلاین مسیر را نمی‌بندد (ربات همیشه بالا می‌آید)", "continue-on-error: true" in yml)
     check("جدول زمانی با آفست خلاف ترافیک (دقیقه ۱۷)", "'17 */6 * * *'" in yml)
     check("push مستندات ربات را ری‌استارت نمی‌کند", "paths-ignore" in yml)
@@ -1024,7 +1032,10 @@ class FakeOpenAI(BaseHTTPRequestHandler):
 def test_api_provider():
     print("\n[۳.۸] ارائه‌دهنده‌ی API (سرور جعلی سازگار با OpenAI)")
     import api_llm
+    import deep
 
+    old_local_only = deep.UNCENSORED_LOCAL_ONLY
+    deep.UNCENSORED_LOCAL_ONLY = False  # این تست مسیر قدیمیِ fallback ابری را پوشش می‌دهد.
     server = HTTPServer(("127.0.0.1", 0), FakeOpenAI)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1124,6 +1135,7 @@ def test_api_provider():
             api_llm.CLOUD_API_ENABLED,
         ) = old
         llm.OLLAMA_HOST = old_ollama_host
+        deep.UNCENSORED_LOCAL_ONLY = old_local_only
         server.shutdown()
 
 
