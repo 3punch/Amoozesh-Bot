@@ -1,23 +1,19 @@
 #!/usr/bin/env bash
-# آماده‌سازی Ollama و مدل محلی روی self-hosted runner.
-#
-# این اسکریپت عمداً از کش GitHub Actions استفاده نمی‌کند: مدل Inkling 2 Mini
-# حدود ۲۰ گیگابایت است و باید فقط یک‌بار در پوشه‌ی دائمی Ollama روی runner
-# دانلود شود. اجراهای بعدی فقط وجود آن را بررسی می‌کنند.
+# آماده‌سازی سرویس Ollama و مدل انتخاب‌شده؛ قابل استفاده روی runner مهمان یا شخصی.
 #
 # متغیرها:
-#   MODEL_NAME       نام مدل در Ollama             (پیش‌فرض: inkling-2-mini)
+#   MODEL_NAME       نام مدل در Ollama             (پیش‌فرض: Gemma 4 12B Heretic)
 #   OLLAMA_HOST      آدرس Ollama                   (پیش‌فرض: http://127.0.0.1:11434)
-#   MIN_MEMORY_GIB   حداقل RAM/VRAMGiB            (پیش‌فرض: 30)
-#   MIN_DISK_GIB     فضای آزاد برای دانلود مدل    (پیش‌فرض: 22)
-#   SKIP_HARDWARE_CHECK=1  عبور از بررسی RAM/VRAM (برای کوانتیزیشن‌های کوچک‌تر)
+#   MIN_MEMORY_GIB   حداقل RAM/VRAMGiB            (پیش‌فرض: 6)
+#   MIN_DISK_GIB     فضای آزاد برای دانلود مدل    (پیش‌فرض: 8)
+#   SKIP_HARDWARE_CHECK=1  عبور از بررسی RAM/VRAM
 
 set -euo pipefail
 
-MODEL_NAME="${MODEL_NAME:-inkling-2-mini}"
+MODEL_NAME="${MODEL_NAME:-hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M}"
 OLLAMA_HOST="${OLLAMA_HOST:-http://127.0.0.1:11434}"
-MIN_MEMORY_GIB="${MIN_MEMORY_GIB:-30}"
-MIN_DISK_GIB="${MIN_DISK_GIB:-22}"
+MIN_MEMORY_GIB="${MIN_MEMORY_GIB:-6}"
+MIN_DISK_GIB="${MIN_DISK_GIB:-8}"
 OLLAMA_LOG="${OLLAMA_LOG:-/tmp/amoozesh-ollama.log}"
 
 info() { printf 'ℹ️  %s\n' "$*"; }
@@ -67,7 +63,7 @@ if [ "${SKIP_HARDWARE_CHECK:-0}" != "1" ]; then
     fi
   fi
   if [ "$available_gib" -lt "$MIN_MEMORY_GIB" ]; then
-    fail "حافظه‌ی قابل استفاده ${available_gib}GiB است؛ برای Inkling 2 Mini حداقل ${MIN_MEMORY_GIB}GiB لازم است. روی runner مناسب‌تر اجرا کن یا SKIP_HARDWARE_CHECK=1 بگذار."
+    fail "حافظه‌ی قابل استفاده ${available_gib}GiB است؛ برای مدل «$MODEL_NAME» حداقل ${MIN_MEMORY_GIB}GiB تنظیم شده. روی runner مناسب‌تر اجرا کن یا SKIP_HARDWARE_CHECK=1 بگذار."
   fi
   info "حافظه‌ی قابل استفاده: ${available_gib}GiB"
 fi
@@ -105,7 +101,7 @@ model_dir="${OLLAMA_MODELS:-$HOME/.ollama/models}"
 mkdir -p "$model_dir"
 free_gib="$(df -Pk "$model_dir" | awk 'NR==2 {printf "%d", $4 / 1024 / 1024}')"
 if [ "$free_gib" -lt "$MIN_DISK_GIB" ]; then
-  fail "فضای آزاد ${free_gib}GiB است؛ برای دانلود Inkling 2 Mini حداقل ${MIN_DISK_GIB}GiB لازم است."
+  fail "فضای آزاد ${free_gib}GiB است؛ برای دانلود «$MODEL_NAME» حداقل ${MIN_DISK_GIB}GiB لازم است."
 fi
 info "دانلود یک‌باره‌ی «$MODEL_NAME» شروع شد (فضای آزاد: ${free_gib}GiB)…"
 timeout 600 ollama pull "$MODEL_NAME" || fail "دانلود مدل «$MODEL_NAME» ناموفق بود یا بیش از حد طول کشید."

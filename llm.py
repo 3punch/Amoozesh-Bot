@@ -5,7 +5,7 @@
 (پیش‌فرض http://127.0.0.1:11434) صدا زده می‌شود. هیچ API key ای لازم نیست.
 
 متغیرهای محیطی:
-    MODEL_NAME     نام مدل در Ollama            (پیش‌فرض: inkling-2-mini)
+    MODEL_NAME     نام مدل در Ollama            (پیش‌فرض: Gemma 4 12B Heretic)
     THINK          حالت استدلال مدل‌های Qwen3    (۰ = خاموش، پیش‌فرض)
     OLLAMA_HOST    آدرس سرویس Ollama            (پیش‌فرض: http://127.0.0.1:11434)
     NUM_CTX        اندازه پنجره‌ی زمینه          (پیش‌فرض: 8192)
@@ -22,7 +22,7 @@ import time
 
 import requests
 
-MODEL_NAME = os.getenv("MODEL_NAME", "qwen2.5:7b")
+MODEL_NAME = os.getenv("MODEL_NAME", "hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M")
 # مدل‌های Qwen3 به‌طور پیش‌فرض «فکر کردن» طولانی دارند که برای پاسخ کوتاه
 # فارسی فقط تأخیر تولید می‌کند؛ خاموشش می‌کنیم.
 THINK = os.getenv("THINK", "0") == "1"

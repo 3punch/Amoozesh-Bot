@@ -2,14 +2,14 @@
 ربات دستیار انتخاب واحد — دو حالت پاسخ.
 
 ۱) حالت سریع (پیش‌فرض): پاسخ از داده ساخته می‌شود، زیر یک ثانیه. مدل صدا زده نمی‌شود.
-۲) حالت مدل: کاربر با دکمه‌ی «🧠 تحلیل با مدل» زیر پاسخ سریع (یا با /deep) از مدل
-   می‌خواهد متن کامل نظرها را بخواند و خودش تحلیل کند. روی CPU چند دقیقه طول می‌کشد.
+۲) حالت تحلیل بدون سانسور: کاربر با دکمه‌ی زیر پاسخ سریع (یا با /deep) از مدل
+   محلی Heretic می‌خواهد متن کامل نظرها را بخواند و خودش تحلیل کند.
 
 هیچ API key ای لازم نیست؛ مدل با Ollama روی همان ماشین اجرا می‌شود.
 
 اجرا:
     ollama serve                     # فقط برای حالت مدل
-    ollama pull inkling-2-mini
+    ollama pull hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M
     TELEGRAM_BOT_TOKEN=... python EntekhabVahedBot.py
 """
 
@@ -72,7 +72,7 @@ REPLACEMENT_AFTER_SECONDS = int(os.getenv("REPLACEMENT_AFTER_SECONDS", "600") or
 PENDING_BASELINE: int | None = None  # آخرین update_id دیده‌شده پیش از شروع polling
 BASELINE_PENDING_THRESHOLD = int(os.getenv("BASELINE_PENDING_THRESHOLD", "20") or 20)
 
-DEEP_BUTTON = "🧠 تحلیل مدل"
+DEEP_BUTTON = "🔓 تحلیل بدون سانسور"
 API_BUTTON = "⚡ تحلیل با API"
 PENDING_TTL = 30 * 60  # دکمه‌ی هر پاسخ نیم ساعت معتبر است
 PENDING_MAX = 400  # سقف دکمه‌های فعال (جلوگیری از رشد حافظه)
@@ -330,7 +330,7 @@ def quota_exhausted_text(user_id, kind: str) -> str:
 
 
 def deep_keyboard(query: str, user_id: int | None = None) -> InlineKeyboardMarkup | None:
-    """دکمه‌های تحلیل عمیق: مدل محلی (۳ بار در روز) و API (۱ بار در روز)."""
+    """دکمه‌های تحلیل بدون سانسورِ محلی (۳ بار) و API ابریِ جدا (۱ بار)."""
     if not query.strip():
         return None
     rows: list[list[InlineKeyboardButton]] = []
@@ -382,7 +382,7 @@ def compose_deep_text(store, query: str, result: dict, user_id=None) -> str:
     summary = base_summary(store, query)
     provider = result.get("provider", "local")
     kind = "api" if provider == "api" else "deep"
-    icon = "⚡ تحلیل با API" if provider == "api" else "🧠 تحلیل مدل"
+    icon = "⚡ تحلیل با API" if provider == "api" else "🔓 تحلیل بدون سانسور"
 
     if result.get("ok"):
         lines = [f"{icon} ({result.get('model', deep.provider_label(provider))})", ""]
@@ -495,7 +495,7 @@ async def _edit_or_split(query, text: str) -> None:
 
 PROGRESS_TEXT = {
     "deep": (
-        "🧠 در حال تحلیل متن کامل با مدل «{model}»…\n"
+        "🔓 در حال تحلیل متن کامل با مدل محلی «{model}»…\n"
         "این کار ممکن است چند دقیقه طول بکشد. لازم نیست کاری کنی؛ "
         "نتیجه همین‌جا جایگزین می‌شود."
     ),
@@ -577,9 +577,7 @@ async def _deep_command_inner(
 
     if kind == "deep" and not MODEL_READY:
         facts = fallback.answer(STORE, question) or ""
-        note = (
-            "⚠️ حالت مدل روی این اجرا فعال نیست (Ollama/مدل در دسترس نیست).\nپاسخ فوری از داده:\n\n"
-        )
+        note = "⚠️ مدل محلیِ تحلیل بدون سانسور روی این اجرا در دسترس نیست.\nپاسخ فوری از داده:\n\n"
         await _reply_safely(update.message, note + (facts or GREETING))
         return
 
@@ -777,8 +775,13 @@ async def on_startup(app) -> None:
         return
 
     def enable_api_fallback() -> bool:
-        """اگر مدل محلی نبود ولی کلید API هست، تحلیل با مدل را از API فعال کن."""
-        if DEEP_ENABLED and api_llm.enabled() and not MODEL_SUMMARY:
+        """اگر مدل محلی نبود و حالت محلیِ بدون سانسور خاموش است، API جایگزین شود."""
+        if (
+            DEEP_ENABLED
+            and api_llm.enabled()
+            and not MODEL_SUMMARY
+            and not deep.UNCENSORED_LOCAL_ONLY
+        ):
             global MODEL_READY
             MODEL_READY = True
             log.info(
