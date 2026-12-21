@@ -556,7 +556,9 @@ async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind
             log.exception("ارسال پیام جایگزین هم ناموفق بود.")
 
 
-async def _deep_command_inner(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str) -> None:
+async def _deep_command_inner(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str
+) -> None:
     command = "/deep" if kind == "deep" else "/api"
     question = " ".join(context.args or []).strip()
     if not question:
@@ -740,7 +742,11 @@ async def auto_stop(app, minutes: float) -> None:
             ACTIVE_ANALYSES,
         )
     log.info("زمان اجرای برنامه‌ریزی‌شده (%.0f دقیقه) تمام شد؛ خاموشی تمیز.", minutes)
-    await app.stop()
+    # Application.stop() به‌تنهایی run_polling() را از حلقه‌ی run_forever بیرون
+    # نمی‌آورد؛ این کار باعث می‌شد runner تا سقف ۶ ساعت زنده بماند و به‌زور
+    # timeout شود. stop_running حلقه را متوقف می‌کند تا run_polling بتواند
+    # updater و application را طبق چرخه‌ی خاموشی خودش جمع کند.
+    app.stop_running()
 
 
 async def on_startup(app) -> None:
@@ -769,6 +775,7 @@ async def on_startup(app) -> None:
             "ساخته می‌شوند؛ نیازی به Ollama نیست."
         )
         return
+
     def enable_api_fallback() -> bool:
         """اگر مدل محلی نبود ولی کلید API هست، تحلیل با مدل را از API فعال کن."""
         if DEEP_ENABLED and api_llm.enabled() and not MODEL_SUMMARY:

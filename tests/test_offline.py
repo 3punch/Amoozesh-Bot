@@ -1454,7 +1454,6 @@ def test_always_reply_guards():
         bot.PENDING_BASELINE = 100
         bot.REPLACEMENT_AFTER_SECONDS = 600
         old = datetime.now().astimezone() - timedelta(seconds=7200)
-        msg_old = FakeMessage("غلامیان یا تهرانیان؟")
         msg_old_obj = types.SimpleNamespace(date=old)
         upd_old = types.SimpleNamespace(update_id=50, message=msg_old_obj)
         # update_id پایین‌تر از خط مبنا ولی عمر زیاد ⇒ پیام جایگزین
