@@ -26,6 +26,7 @@ import api_llm
 import deep
 import fallback
 import llm
+import memes
 import quota
 import reactions
 from prompts import FALLBACK_MESSAGE, GREETING, build_messages
@@ -209,20 +210,58 @@ async def _reply_safely(message, text: str, reply_markup=None) -> None:
         log.exception("ارسال پیام جایگزین هم ناموفق بود.")
 
 
-async def _react_to_message(message, bot, emoji: str | None) -> None:
-    """روی پیام پرسش واکنش می‌زند؛ نبود مجوز/API هرگز پاسخ اصلی را متوقف نمی‌کند."""
+async def _react_to_message(message, bot, emoji: str | None) -> bool:
+    """روی پیام پرسش واکنش می‌زند؛ نبود مجوز/API هرگز پاسخ اصلی را متوقف نمی‌کند.
+
+    دلیل شکست با سطح WARNING لاگ می‌شود تا در گزارش اجرا معلوم باشد چرا کاربر
+    واکنشی نمی‌بیند (مثلاً «REACTION_INVALID» یا نبود دسترسی برای ربات).
+    """
+    if not emoji:
+        return False
     setter = getattr(bot, "set_message_reaction", None)
     message_id = getattr(message, "message_id", None)
     chat_id = getattr(message, "chat_id", None)
     if chat_id is None:
         chat_id = getattr(getattr(message, "chat", None), "id", None)
-    if not emoji or not callable(setter) or chat_id is None or message_id is None:
-        return
+    if not callable(setter):
+        log.warning("واکنش ثبت نشد: متد set_message_reaction روی ربات موجود نیست.")
+        return False
+    if chat_id is None or message_id is None:
+        log.warning(
+            "واکنش ثبت نشد: شناسه‌ی چت/پیام خالی است (chat_id=%s، message_id=%s).",
+            chat_id,
+            message_id,
+        )
+        return False
     try:
-        await setter(chat_id=chat_id, message_id=message_id, reaction=[emoji])
+        ok = await setter(chat_id=chat_id, message_id=message_id, reaction=[emoji])
     except Exception as exc:
         # واکنش جنبه‌ی تزئینی دارد؛ هیچ خطایی نباید پاسخ اصلی را به fallback ببرد.
-        log.debug("واکنش تلگرام %s ثبت نشد: %s", emoji, exc)
+        log.warning("واکنش تلگرام «%s» ثبت نشد: %s", emoji, exc)
+        return False
+    if ok:
+        log.info("واکنش «%s» روی پیام %s ثبت شد.", emoji, message_id)
+    else:
+        log.warning("تلگرام واکنش «%s» را نپذیرفت (پاسخ خالی).", emoji)
+    return bool(ok)
+
+
+async def _send_meme(message, query: str, emoji: str | None) -> None:
+    """میم فارسیِ مرتبط را بعد از پاسخ می‌فرستد؛ خطا پاسخ اصلی را خراب نمی‌کند."""
+    if not emoji:
+        return
+    try:
+        meme = await asyncio.to_thread(memes.meme_for_query, query, emoji)
+    except Exception as exc:
+        log.warning("انتخاب میم ناموفق بود: %s", exc)
+        return
+    if meme is None:
+        return
+    try:
+        await message.reply_photo(photo=meme.image, caption=meme.caption)
+        log.info("میم مرتبط فرستاده شد: %s", meme.url)
+    except Exception as exc:
+        log.warning("ارسال میم ناموفق بود: %s", exc)
 
 
 def is_replacement_update(update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -748,9 +787,10 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
     )
 
     facts = fallback.answer(STORE, user_text)
+    reaction_emoji = None
     if facts:
-        emoji = reactions.reaction_for_query(STORE, user_text, facts)
-        await _react_to_message(update.message, context.bot, emoji)
+        reaction_emoji = reactions.reaction_for_query(STORE, user_text, facts)
+        await _react_to_message(update.message, context.bot, reaction_emoji)
 
     # در حالت پیش‌فرض (MODEL_SUMMARY=0) مدل هیچ‌وقت صدا زده نمی‌شود: پاسخ فوری و
     # دقیق از داده‌ها می‌آید و سوال بی‌ربط هم بلافاصله راهنما می‌گیرد.
@@ -806,6 +846,8 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
         keyboard = deep_keyboard(user_text, getattr(user, "id", None))
 
     await _reply_safely(update.message, answer, reply_markup=keyboard)
+    if facts and reaction_emoji in memes.FUNNY_REACTIONS:
+        await _send_meme(update.message, user_text, reaction_emoji)
 
 
 async def auto_stop(app, minutes: float) -> None:

@@ -16,7 +16,7 @@ def reaction_for_query(store, query: str, facts: str | None) -> str | None:
     """برای پرسش مستند درباره‌ی استاد، یک واکنش متناسب برمی‌گرداند.
 
     نظرهای آرشیو صرفاً بازخورد دانشجویان‌اند، نه حکم قطعی درباره‌ی شخص استاد.
-    اگر پرسش استاد را مشخص نکند یا داده‌ی ارزیابی کافی نباشد، واکنشی نمی‌زنیم.
+    اگر پرسش استاد را مشخص نکند، واکنشی نمی‌زنیم.
     """
     if not facts:
         return None
@@ -50,11 +50,13 @@ def reaction_for_query(store, query: str, facts: str | None) -> str | None:
                 break
 
     if has_archive_humor:
-        return "😂"
+        return "🤣"
     if positive + negative < 2:
-        return None
+        # داده‌ی کافی برای قضاوت نیست، ولی پرسش درباره‌ی استاد بود و پاسخ داده شد؛
+        # یک واکنش خنثی (تأیید دریافت/پاسخ) بهتر از سکوت کامل است.
+        return "👍"
     if negative > positive:
-        return "😬"
+        return "😐"
     if positive > negative:
         return "👍"
     return "🤔"

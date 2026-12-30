@@ -13,7 +13,7 @@ def test_teacher_reaction_uses_archive_humor_and_sentiment() -> None:
     store = DataStore(".")
 
     # تهرانیان آرشیو واقعیِ حاوی شوخی/ایموجی خنده دارد.
-    assert reactions.reaction_for_query(store, "استاد تهرانیان چطوره؟", "پاسخ") == "😂"
+    assert reactions.reaction_for_query(store, "استاد تهرانیان چطوره؟", "پاسخ") == "🤣"
     assert reactions.reaction_for_query(store, "این درس چند واحد است؟", "پاسخ") is None
     assert reactions.reaction_for_query(store, "استاد تهرانیان چطوره؟", None) is None
 
@@ -28,9 +28,9 @@ def test_reaction_is_applied_to_incoming_message() -> None:
     message = SimpleNamespace(chat_id=123, message_id=456)
     api = SimpleNamespace(set_message_reaction=set_message_reaction)
 
-    asyncio.run(bot._react_to_message(message, api, "😂"))
+    asyncio.run(bot._react_to_message(message, api, "🤣"))
 
-    assert calls == [{"chat_id": 123, "message_id": 456, "reaction": ["😂"]}]
+    assert calls == [{"chat_id": 123, "message_id": 456, "reaction": ["🤣"]}]
 
 
 def test_reaction_permission_failure_does_not_escape_handler() -> None:
@@ -39,5 +39,5 @@ def test_reaction_permission_failure_does_not_escape_handler() -> None:
 
     message = SimpleNamespace(chat_id=123, message_id=456)
     asyncio.run(
-        bot._react_to_message(message, SimpleNamespace(set_message_reaction=forbidden), "😬")
+        bot._react_to_message(message, SimpleNamespace(set_message_reaction=forbidden), "😐")
     )
