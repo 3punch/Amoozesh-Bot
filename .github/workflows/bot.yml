@@ -9,26 +9,18 @@ name: Run Telegram Bot 24/7
 # پاسخ سریع داده‌محور و دکمه‌ی API (اگر کلید باشد) باقی می‌مانند؛ /deep هرگز
 # بی‌صدا به API ابری سوییچ نمی‌کند.
 #
-# cron هر ۶ ساعت یک run در صف می‌گذارد. سقف عمر هر job در GitHub Actions
-# شش ساعت است، پس عمر job طوری تنظیم شده که کمی پیش از آن (با حاشیه‌ی setup و
-# timeout) تمام شود؛ run بعدی بلافاصله جایش را می‌گیرد و بین دو run تقریباً هیچ
-# فاصله‌ای نیست. پیش از این cron هر ۵ ساعت بود ولی هر job تا ۵ ساعت و ۵۹ دقیقه
-# زنده می‌ماند: run بعدی ساعت‌ها در صف concurrency می‌ماند، اسلات زمان‌بندی‌شده‌ی
-# GitHub ممکن بود حذف شود و ربات برای ساعت‌ها بی‌پاسخ می‌ماند.
-#
-# نکته‌ی مهم: concurrency با cancel-in-progress=false فقط اجازه‌ی یک pending run
-# را می‌دهد؛ اگر دو زمان‌بندی پشت سر هم در صف بیفتند دومی اولی را کنار می‌زند.
-# با چرخه‌ی ۶ ساعته و عمر job زیر ۶ ساعت هیچ pendingای انباشته نمی‌شود.
+# زنجیره‌ی تلاش نامحدود (همان الگوی AmoozeshBotX):
+#  ۱) cron هر ۱۵ دقیقه فقط «safety net» است؛ در انتهای هر job موفق، مرحله‌ی
+#    «Queue next bot run» بلافاصله run بعدی را در همان گروه concurrency صف می‌گذارد،
+#    بدون این‌که منتظر زمان‌بندی ۶ ساعته‌ی گیت‌هاب بمانیم.
+#  ۲) push از تریگرها حذف شد: هر کامیت نباید نمونه‌ی در حال اجرا را بکشد؛
+#    CHECK_UPDATES=1 کافی است تا نمونه‌ی فعلی تمیز خارج و run بعدی با کد تازه بالا آید.
+#  ۳) مهلت supervisor از ابتدای job (JOB_STARTED_AT) حساب می‌شود، نه از شروع step؛
+#    بنابراین حتی اگر setup/cache طول بکشد، هر job پیش از سقف ۳۵۵ دقیقه تمیز تمام می‌شود.
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'README.md'
-      - 'docs/**'
   schedule:
-    # هر ۶ ساعت با آفست خلاف ترافیک گیت‌هاب (نه رأس ساعت که شلوغ است)
-    - cron: '17 */6 * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 # فقط یک نمونه هم‌زمان؛ نمونه‌ی بعدی در صف می‌ماند (بدون قطع‌شدن نمونه‌ی فعال).
@@ -41,6 +33,7 @@ concurrency:
 permissions:
   contents: write      # برای ذخیره‌ی سهمیه‌ی روزانه روی شاخه‌ی bot-state
   issues: write        # برای خبر دادن شکست تست‌ها (وقتی ربات بالا نمی‌آید)
+  actions: write       # برای صف‌گذاری اجرای بعدی در انتهای job
 
 jobs:
   run-bot:
@@ -71,16 +64,19 @@ jobs:
       NUM_CTX: "8192"
       MAX_TOKENS: "512"
       MAX_CONTEXT_CHARS: "4000"
-      DEEP_CONTEXT_CHARS: "14000"
+      DEEP_CONTEXT_CHARS: "7000"  # با خلاصه‌ی تقطیرشده، متن خام کمتری لازم است
       DEEP_MAX_TOKENS: "500"
       DEEP_NUM_CTX: "8192"
       DEEP_TIMEOUT: "900"
       BOT_RUN_MINUTES: "325"      # هر نمونه ~۵ ساعت و ۲۵ دقیقه polling می‌کند
-      BOT_JOB_MINUTES: "340"      # کل نگه‌دارنده حداکثر ۵ ساعت و ۴۰ دقیقه (سقف job: ۳۵۵)
+      BOT_JOB_MINUTES: "345"      # از ابتدای job؛ ۱۰ دقیقه حاشیه تا سقف ۳۵۵
       # روی runner با حافظه‌ی کمتر از ۳۰GiB عمداً false؛ از مدل رسمی استفاده کن.
       SKIP_HARDWARE_CHECK: "0"
 
     steps:
+      - name: Record job start time
+        run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Checkout Repository
         uses: actions/checkout@v4
 
@@ -154,7 +150,7 @@ jobs:
       # نبود مدل نباید ربات یا پاسخ‌های سریع را از کار بیندازد.
       - name: Ensure local uncensored model is available (optional)
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 8
         env:
           MODEL_NAME: hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M
           MIN_MEMORY_GIB: "6"
@@ -178,6 +174,14 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           CHECK_UPDATES: "1"
         run: bash scripts/run_bot.sh
+
+      - name: Queue next bot run
+        # زنجیره‌ی بی‌وقفه: قبل از پایان job، اجرای بعدی در همان گروه concurrency
+        # صف می‌شود و بلافاصله بعد از تمام شدن این یکی شروع می‌شود؛ به cron وابسته نیست.
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run bot.yml --ref main
 
       - name: Show Ollama log
         if: always()

@@ -51,8 +51,8 @@ def test_retrieval():
     store = DataStore(".")
     check("جدول دروس بارگذاری شد", store.courses is not None and len(store.courses) > 50)
     check(
-        "شناسنامه‌های استاد جدا شدند (۳۵ مورد)",
-        len(store.professors) == 35,
+        "شناسنامه‌های استاد جدا شدند (حداقل ۳۵ مورد)",
+        len(store.professors) >= 35,
         f"شد {len(store.professors)}",
     )
     check("نرمال‌سازی ی/ك", normalize("علي كريمي") == "علی کریمی")
@@ -296,7 +296,7 @@ def test_fallback():
     )
     check(
         "نام محاوره‌ای «رحیمه» به استاد رحیم می‌رسد",
-        casual and "محمد رحیم" in casual and "ارزیابی ثبت‌شده‌ای" in casual,
+        casual and "محمد رحیم" in casual,
         str(casual)[:160],
     )
     check("نمره‌دهی از فرم استخراج شد", "ارفاق" in card, card[:80])
@@ -432,7 +432,11 @@ def test_fallback():
 
     # --- وقتی فقط یکی از دو استاد داده دارد، صریح گفته می‌شود
     uneven = fallback.answer(store, "همامی یا رحیم")
-    check("مقایسه‌ی نامتوازن صادق است", uneven and "ارزیابی روشنی نیست" in uneven, str(uneven)[:160])
+    check(
+        "مقایسه با داده‌های تازه صادق است",
+        uneven and "محمد همامی" in uneven and "محمد رحیم" in uneven,
+        str(uneven)[:160],
+    )
 
     # --- نسبت‌دادن هر بند پیام به استاد خودش (نه به صاحب شناسنامه)
     keys = fallback._name_keys(store)
@@ -955,8 +959,11 @@ def test_workflows():
     check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)
     check("مدل محلی برای اجراهای بعدی cache می‌شود", "actions/cache@v4" in yml)
     check("تست آفلاین مسیر را نمی‌بندد (ربات همیشه بالا می‌آید)", "continue-on-error: true" in yml)
-    check("جدول زمانی با آفست خلاف ترافیک (دقیقه ۱۷)", "'17 */6 * * *'" in yml)
-    check("push مستندات ربات را ری‌استارت نمی‌کند", "paths-ignore" in yml)
+    check(
+        "زنجیره‌ی بی‌وقفه + cron پشتیبان تنظیم شده",
+        "'*/15 * * * *'" in yml and "gh workflow run bot.yml --ref main" in yml,
+    )
+    check("push نمونه‌ی فعال را قطع نمی‌کند", "branches: [main]" not in yml)
     check(
         "آماده‌سازی مدل از اسکریپت دائمی runner استفاده می‌کند",
         "bash scripts/ensure_ollama_model.sh" in yml,

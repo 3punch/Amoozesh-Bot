@@ -27,6 +27,7 @@ import re
 import time
 
 import api_llm
+import distilled
 import fallback
 import llm
 from prompts import build_analysis_messages
@@ -227,7 +228,6 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
                 )
             )
 
-        sections.append(("متن کامل نظرات دانشجویان (بدون ویرایش)", "\n\n".join(bodies)))
         meta["professors"] = named
 
     # جدول دروس همین استادها (یا درس پرسیده‌شده)
@@ -260,6 +260,16 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
                 sections.append(
                     (f"نزدیک‌ترین شناسنامه: {professor.name}", digest + "\n" + body[:1500])
                 )
+
+    distilled_text = distilled.compact_block(named)
+    if distilled_text:
+        sections.insert(
+            0, ("خلاصه‌ی تقطیرشده و قابل استناد (از تحلیل آفلاین نظرات)", distilled_text)
+        )
+
+    # متن خام آخرین بخش است تا بریدن بودجه، حقایق ساختاریافته را حذف نکند.
+    if named and bodies:
+        sections.append(("متن کامل نظرات دانشجویان (بدون ویرایش)", "\n\n".join(bodies)))
 
     context = "\n\n".join(f"## {title}\n{body}" for title, body in sections)
     if len(context) > DEEP_CONTEXT_CHARS:

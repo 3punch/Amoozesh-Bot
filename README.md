@@ -67,6 +67,18 @@ docker compose down
 
 فایل‌های اصلی در ریشه‌ی مخزن قرار دارند: `courses.xlsx`، `professors.txt`، `knowledge_base.txt` و `curriculum.pdf`. هنگام به‌روزرسانی داده‌ها برای اجرای Docker، image را دوباره بسازید (`docker compose up --build -d`). پاسخ‌ها بر پایه‌ی محتوای این فایل‌ها هستند؛ کیفیت و تازگی آن‌ها مستقیماً بر پاسخ اثر می‌گذارد.
 
+## به‌روزرسانی دیتا و تقطیر آفلاین
+
+```bash
+python update_data.py --export "C:/path/to/result.json" [--extra result1.json]
+OLLAMA_HOST=http://127.0.0.1:11434 MODEL_NAME=qwen3.5:4b python distill.py
+```
+
+`update_data.py` شناسنامه‌های فعلی را حفظ کرده و نظرهای تازه از اکسپورت چت
+دانشجویان را فیلتر و ادغام می‌کند. `distill.py` یک‌باره و خارج از مسیر پاسخ،
+`distilled_professors.json` (شناسنامه‌ی فشرده و ساختاریافته) می‌سازد تا مدل‌های
+کوچک محلی هم با زمینه‌ی کوتاه پاسخ دقیق بدهند.
+
 ## توسعه و کنترل کیفیت
 
 ```bash
