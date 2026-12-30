@@ -30,7 +30,7 @@ import llm
 import memes
 import quota
 import reactions
-from prompts import FALLBACK_MESSAGE, GREETING, build_messages
+from prompts import FALLBACK_MESSAGE, GREETING
 from retrieval import DataStore
 from telegram import (
     InlineKeyboardButton,
@@ -459,6 +459,23 @@ def data_verdict(facts: str) -> str:
     return ""
 
 
+def compose_auto_text(store, query: str, result: dict) -> str:
+    """پاسخ پیش‌فرض مبتنی بر مدل + ادعاهای مستند؛ رد شدن ⇒ رشتهٔ خالی (پشتیبان قطعی)."""
+    if not result.get("ok") or not (result.get("text") or "").strip():
+        log.warning("تحلیل خودکار مدل رد شد: %s", result.get("reason"))
+        return ""
+    facts = fallback.answer(store, query) or ""
+    summary = base_summary(store, query)
+    lines = ["🤖 پاسخ تحلیلی (مدل محلی + نظرات مستند):", "", result["text"].strip()]
+    if summary:
+        lines.extend(["", f"📊 داده‌ی پایه: {summary}"])
+    verdict = data_verdict(facts)
+    if verdict:
+        # حکم محاسبه‌شده از جدول/قوانین هرگز جایگزین قضاوت مدل نمی‌شود، بلکه مکمل آن است
+        lines.append(f"🎯 حکم داده (بدون مدل): {verdict}")
+    return "\n".join(lines)
+
+
 def compose_deep_text(store, query: str, result: dict, user_id=None) -> str:
     """متن نهایی پیام حالت مدل: تحلیل مدل یا شفاف‌سازی شکست + پاسخ قطعی."""
     facts = fallback.answer(store, query) or ""
@@ -776,7 +793,7 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
     except TelegramError as exc:
         log.debug("ارسال اکشن typing ناموفق: %s", exc)
 
-    context_text, stats = STORE.build_context(user_text)
+    _context_text, stats = STORE.build_context(user_text)
     log.info(
         "سوال: %s | کلیدواژه‌ها: %s | زمینه: %s کاراکتر (~%s توکن) | استادها: %s | درس‌ها: %s",
         user_text[:60],
@@ -793,13 +810,16 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
         reaction_emoji = reactions.reaction_for_query(STORE, user_text, facts)
         await _react_to_message(update.message, context.bot, reaction_emoji)
 
-    # در حالت پیش‌فرض (MODEL_SUMMARY=0) مدل هیچ‌وقت صدا زده نمی‌شود: پاسخ فوری و
-    # دقیق از داده‌ها می‌آید و سوال بی‌ربط هم بلافاصله راهنما می‌گیرد.
+    # با MODEL_SUMMARY=1 هر پیام با مدل محلی + لایهٔ ادعاهای مستند (deep.analyze)
+    # تحلیل می‌شود؛ پاسخ قطعی فقط وقتی می‌آید که مدل در دسترس نباشد یا تحلیل رد شود.
     answer = ""
     model_failed = False
     if MODEL_SUMMARY:
         try:
-            answer = await asyncio.to_thread(llm.generate, build_messages(user_text, context_text))
+            result = await asyncio.to_thread(_analyze_serialized, STORE, user_text, "local")
+            answer = compose_auto_text(STORE, user_text, result)
+            if not answer and result.get("model_failed"):
+                model_failed = True
         except llm.LLMError as exc:
             log.error("خطای مدل: %s", exc)
             model_failed = True
@@ -807,15 +827,7 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
             log.exception("خطای پیش‌بینی‌نشدهٔ مدل")
             model_failed = True
 
-    answer = (answer or "").strip()
-    answer = fallback.sanitize_model_text(answer, allow_verdict=bool(stats.get("verdict")))
-
-    useful = MODEL_SUMMARY and bool(answer) and _looks_useful(answer)
-    if useful:
-        ok, why = fallback.verify_model_text(answer, context_text)
-        if not ok:
-            log.warning("جمع‌بندی مدل رد شد (%s) — فقط داده‌ی قطعی ارسال می‌شود.", why)
-            useful = False
+    useful = bool(answer)
 
     if facts:
         if useful:

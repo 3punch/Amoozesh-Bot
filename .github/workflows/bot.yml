@@ -40,8 +40,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355          # سقف Actions برای هر job = ۳۶۰ دقیقه؛ ۵ دقیقه حاشیه
     env:
-      # مدل Heretic Gemma 4 12B (مدل low-refusal پروژه‌ی IRCbot).
-      MODEL_NAME: hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M
+      # مدل محلی کوچک و قابل اعتماد (همان مدل بله)؛ هر پیام با این مدل + ادعاهای مستند تحلیل می‌شود.
+      MODEL_NAME: gemma3:2b
       UNCENSORED_LOCAL_ONLY: "1"
       # --- تحلیل با مدل از طریق Dahl API (کلید در Secret مخزن: DAHL_API_KEY)
       # اگر Secret نباشد، API_KEY خالی می‌ماند و ربات مثل قبل محلی است.
@@ -49,10 +49,10 @@ jobs:
       API_BASE_URL: https://inference.dahl.global/v1
       API_MODEL: deepseek-ai/DeepSeek-V4-Flash-0731
       ENABLE_CLOUD_API: "1"
-      # "0" = پاسخ فوری از داده‌های قطعی (بدون جمع‌بندی خودکار مدل).
-      MODEL_SUMMARY: "0"
-      # "1" = دکمه‌ی «🔓 تحلیل بدون سانسور» زیر پاسخ + دستور /deep فعال باشد.
-      # مدل فقط وقتی صدا زده می‌شود که کاربر خودش بخواهد؛ پاسخ سریع همان اول می‌آید.
+      # "1" = هر پیام ابتدا با مدل محلی + لایهٔ ادعاهای مستند تحلیل شود؛
+      # پاسخ قطعی تنها پشتیبانِ شکست مدل است، نه پاسخ پیش‌فرض.
+      MODEL_SUMMARY: "1"
+      # "1" = دکمه‌ی «🔓 تحلیل بدون سانسور» و دستور /deep هم فعال بمانند.
       DEEP_MODE: "1"
       # --- سهمیه‌ی روزانه‌ی هر کاربر (روی شاخه‌ی bot-state)
       QUOTA_PERSIST: "1"
@@ -91,12 +91,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Cache local uncensored model
+      - name: Cache local AI model
         uses: actions/cache@v4
         continue-on-error: true
         with:
           path: ~/.ollama/models
-          key: ollama-gemma4-12b-heretic-q4-${{ runner.os }}-v1
+          key: ollama-gemma3-2b-${{ runner.os }}-v1
 
       # تست‌ها مسیر اجرا را نمی‌بندند: ربات با پاسخ قطعی از داده همیشه بالا می‌آید.
       # شکست تست در Issue ثبت و با سبز شدن دوباره بسته می‌شود — سکوت هرگز رخ نمی‌دهد.
@@ -146,15 +146,15 @@ jobs:
             gh issue close "$num"
           fi
 
-      # Ollama و مدل Heretic را آماده می‌کند؛ کش مانع دانلود چندباره‌ی مدل ۱۲B است.
-      # نبود مدل نباید ربات یا پاسخ‌های سریع را از کار بیندازد.
-      - name: Ensure local uncensored model is available (optional)
+      # Ollama و gemma3:2b را آماده می‌کند؛ کش مانع دانلود دوباره در هر اجرا می‌شود.
+      # نبود مدل نباید ربات را از کار بیندازد (پاسخ قطعی پشتیبان است).
+      - name: Ensure local AI model is available (optional)
         continue-on-error: true
         timeout-minutes: 8
         env:
-          MODEL_NAME: hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M
-          MIN_MEMORY_GIB: "6"
-          MIN_DISK_GIB: "8"
+          MODEL_NAME: gemma3:2b
+          MIN_MEMORY_GIB: "3"
+          MIN_DISK_GIB: "3"
         run: bash scripts/ensure_ollama_model.sh
 
       - name: Check token secret
