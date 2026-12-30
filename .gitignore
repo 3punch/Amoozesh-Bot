@@ -84,3 +84,6 @@ professors_candidates.json
 
 # Optional LoRA adapters
 lora_adapter/
+
+# Extraction progress checkpoint (resumable, machine-local)
+claims_checkpoint.jsonl

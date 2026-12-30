@@ -21,6 +21,7 @@ import secrets
 import sys
 import threading
 import time
+from pathlib import Path
 
 import api_llm
 import deep
@@ -983,29 +984,44 @@ def main() -> None:
         log.error("متغیر محیطی TELEGRAM_BOT_TOKEN تنظیم نشده است.")
         raise SystemExit(1)
 
-    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(on_startup).build()
-    app.add_handler(CommandHandler(["start", "help"], start_command))
-    app.add_handler(CommandHandler("deep", deep_command))
-    app.add_handler(CommandHandler("api", api_command))
-    app.add_handler(CallbackQueryHandler(deep_callback, pattern=r"^deep:"))
-    app.add_handler(CallbackQueryHandler(api_callback, pattern=r"^api:"))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    app.add_error_handler(on_error)
+    import resilience
 
-    # آمادگی مدل محلی تا اجرای on_startup معلوم نیست؛ آن وضعیت همان‌جا لاگ می‌شود.
-    log.info(
-        "🚀 ربات فعال شد | پاسخ سریع: همیشه | API «%s»: %s",
-        api_llm.model_label(),
-        "فعال" if can_offer_api() else "غیرفعال (کلید نیست)",
-    )
-    log.info(
-        "🎟 سهمیه‌ی روزانه: مدل محلی %s بار · API %s بار برای هر کاربر | پشتیبان: %s",
-        quota.LIMITS["deep"],
-        quota.LIMITS["api"],
-        "شاخه‌ی " + quota.STATE_BRANCH if QUOTA.remote and QUOTA.persist_remote else "فایل محلی",
-    )
-    # راه‌اندازی اجباری با تلاش دوباره: خطای لحظه‌ای شبکه نباید ربات را برای ساعت‌ها بخوابد.
-    _run_polling_with_retries(app)
+    try:
+        with resilience.InstanceLock():
+            status = resilience.health_check(
+                Path(__file__).resolve().parent,
+                token_env="TELEGRAM_BOT_TOKEN",
+                ollama_host=llm.OLLAMA_HOST,
+                logger=resilience.StructuredLogger(),
+            )
+            if not status.ok:
+                log.warning("بررسی سلامت با هشدار مواجه شد: %s", status.checks)
+
+            app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(on_startup).build()
+            app.add_handler(CommandHandler(["start", "help"], start_command))
+            app.add_handler(CommandHandler("deep", deep_command))
+            app.add_handler(CommandHandler("api", api_command))
+            app.add_handler(CallbackQueryHandler(deep_callback, pattern=r"^deep:"))
+            app.add_handler(CallbackQueryHandler(api_callback, pattern=r"^api:"))
+            app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+            app.add_error_handler(on_error)
+
+            # آمادگی مدل محلی تا اجرای on_startup معلوم نیست؛ آن وضعیت همان‌جا لاگ می‌شود.
+            log.info(
+                "🚀 ربات فعال شد | پاسخ سریع: همیشه | API «%s»: %s",
+                api_llm.model_label(),
+                "فعال" if can_offer_api() else "غیرفعال (کلید نیست)",
+            )
+            log.info(
+                "🎟 سهمیه‌ی روزانه: مدل محلی %s بار · API %s بار برای هر کاربر | پشتیبان: %s",
+                quota.LIMITS["deep"],
+                quota.LIMITS["api"],
+                "شاخه‌ی " + quota.STATE_BRANCH if QUOTA.remote and QUOTA.persist_remote else "فایل محلی",
+            )
+            # راه‌اندازی اجباری با تلاش دوباره: خطای لحظه‌ای شبکه نباید ربات را برای ساعت‌ها بخوابد.
+            _run_polling_with_retries(app)
+    except resilience.AlreadyRunning:
+        log.warning("نمونهٔ دیگری از ربات قفل تک‌نمونه‌ای را در اختیار دارد؛ خروج تمیز.")
 
 
 if __name__ == "__main__":
