@@ -51,7 +51,7 @@ def test_courses_excel_rejects_blank_course_names(tmp_path: Path) -> None:
 def test_professor_parser_reads_repository_format() -> None:
     profiles = validate_professors_txt(REPOSITORY_ROOT / "professors.txt")
 
-    assert len(profiles) == 35
+    assert len(profiles) == 37
     assert profiles[0]["name"] == "رضا بیات تاجور"
     assert all(profile["name"] and profile["body"] for profile in profiles)
 

@@ -17,7 +17,7 @@ def test_repository_data_is_loaded_and_restrictions_are_deterministic() -> None:
     store = DataStore(REPOSITORY_ROOT)
 
     assert store.courses is not None and len(store.courses) == 103
-    assert len(store.professors) == 35
+    assert len(store.professors) == 37
     assert len(store.entry_rules) == 12
     assert "مجاز نیست" in store.check_eligibility("بهینه سازی خطی برای ورودی ۱۴۰۴ مجازه؟")
     assert "مجاز است" in store.check_eligibility(
