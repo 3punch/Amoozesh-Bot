@@ -65,7 +65,9 @@ def compact_block(names: list[str], max_chars: int = 2200) -> str:
         if aspects:
             parts.append("  " + " · ".join(aspects))
         if p.get("sentiment") and p.get("sentiment") != "داده کم":
-            parts.append(f"  گرایش نظرات: {p['sentiment']} (مثبت {p.get('positive', 0)} / منفی {p.get('negative', 0)})")
+            parts.append(
+                f"  گرایش نظرات: {p['sentiment']} (مثبت {p.get('positive', 0)} / منفی {p.get('negative', 0)})"
+            )
         evidence = p.get("evidence") or []
         if evidence:
             parts.append("  شواهد: " + "؛ ".join(str(x)[:120] for x in evidence[:4]))

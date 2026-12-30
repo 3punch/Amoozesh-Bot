@@ -990,7 +990,7 @@ def main() -> None:
         with resilience.InstanceLock():
             status = resilience.health_check(
                 Path(__file__).resolve().parent,
-                token_env="TELEGRAM_BOT_TOKEN",
+                token_env="TELEGRAM_BOT_TOKEN",  # noqa: S106
                 ollama_host=llm.OLLAMA_HOST,
                 logger=resilience.StructuredLogger(),
             )
@@ -1016,7 +1016,9 @@ def main() -> None:
                 "🎟 سهمیه‌ی روزانه: مدل محلی %s بار · API %s بار برای هر کاربر | پشتیبان: %s",
                 quota.LIMITS["deep"],
                 quota.LIMITS["api"],
-                "شاخه‌ی " + quota.STATE_BRANCH if QUOTA.remote and QUOTA.persist_remote else "فایل محلی",
+                "شاخه‌ی " + quota.STATE_BRANCH
+                if QUOTA.remote and QUOTA.persist_remote
+                else "فایل محلی",
             )
             # راه‌اندازی اجباری با تلاش دوباره: خطای لحظه‌ای شبکه نباید ربات را برای ساعت‌ها بخوابد.
             _run_polling_with_retries(app)

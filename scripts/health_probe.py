@@ -1,7 +1,7 @@
 """پروب سلامت ۲۴/۷: بررسی ورودی‌ها، ثبت heartbeat اتمی و تشخیص توقف ناگهانی.
 
-    python scripts/health_probe.py --soft
-    python scripts/health_probe.py --check-stale 900
+python scripts/health_probe.py --soft
+python scripts/health_probe.py --check-stale 900
 """
 
 from __future__ import annotations
@@ -14,13 +14,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import resilience
+import resilience  # noqa: E402
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--soft", action="store_true", help="حتی در صورت هشدار، کد خروج ۰ بده")
-    parser.add_argument("--check-stale", type=int, default=0, help="اگر heartbeat قدیمی‌تر از این ثانیه باشد، کد ۱")
+    parser.add_argument(
+        "--check-stale", type=int, default=0, help="اگر heartbeat قدیمی‌تر از این ثانیه باشد، کد ۱"
+    )
     parser.add_argument("--token-env", default=os.getenv("BOT_TOKEN_ENV", "BALE_BOT_TOKEN"))
     args = parser.parse_args()
 

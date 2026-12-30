@@ -51,7 +51,7 @@ def make_example(question: str, context: str, answer: str, source: str, **meta) 
     ok, _ = deep.verify_analysis_text(answer, context)
     if not ok:
         return None
-    split = "val" if int(hashlib.sha1(question.encode()).hexdigest()[:8], 16) % 10 == 0 else "train"
+    split = "val" if int(hashlib.sha1(question.encode()).hexdigest()[:8], 16) % 10 == 0 else "train"  # noqa: S324
     return {
         "split": split,
         "source": source,
@@ -87,7 +87,9 @@ def professor_examples(store: DataStore) -> list[dict]:
             if real(val) and len(val) < 160:
                 bullets.append(bullet(f"{prefix}: {val}"))
         answer = "نتیجه: " + summary.rstrip(".") + "\n" + "\n".join(bullets[:2])
-        ex = make_example(f"استاد {name} چطور استادی است؟", context, answer, "distilled", professor=name)
+        ex = make_example(
+            f"استاد {name} چطور استادی است؟", context, answer, "distilled", professor=name
+        )
         if ex:
             out.append(ex)
 
@@ -108,7 +110,9 @@ def course_examples(store: DataStore) -> list[dict]:
         return out
     names = list(dict.fromkeys(str(x).strip() for x in store.courses["نام درس"] if str(x).strip()))
     for course in names[:40]:
-        rows = store.rows_for_course(normalize(course)) or store.rows_matching_name(normalize(course))
+        rows = store.rows_for_course(normalize(course)) or store.rows_matching_name(
+            normalize(course)
+        )
         if not rows:
             continue
         row_lines = [store.format_course_row(r) for r in rows[:4]]
@@ -147,7 +151,10 @@ def course_examples(store: DataStore) -> list[dict]:
                 f"### حکم قطعی بررسی خودکار (این خط درست است، از آن استفاده کن)\n"
                 f"{fallback.eligibility_answer(store, info)[:400]}\n\n"
                 f"### ارائه‌های این ترم\n"
-                + "\n".join(store.format_course_row(r) for r in (info["allowed_rows"] or info["blocked_rows"])[:4])
+                + "\n".join(
+                    store.format_course_row(r)
+                    for r in (info["allowed_rows"] or info["blocked_rows"])[:4]
+                )
             )
             verdict = "مجاز است" if info["allowed"] else "مجاز نیست"
             answer = "نتیجه: " + verdict + ". " + info["reason"]

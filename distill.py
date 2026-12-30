@@ -16,9 +16,10 @@ import os
 import re
 import sys
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-import xml.etree.ElementTree as ET
+
 import requests
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
@@ -68,10 +69,13 @@ def load_course_names(path: Path) -> list[str]:
         if "xl/sharedStrings.xml" not in z.namelist():
             return []
         shared = [
-            "".join(t.text or "" for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t"))
-            for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)
+            "".join(
+                t.text or ""
+                for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")
+            )
+            for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)  # noqa: S314
         ]
-        sheet = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+        sheet = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))  # noqa: S314
         rows = []
         for row in sheet.findall(".//m:sheetData/m:row", ns):
             vals = []
@@ -95,17 +99,17 @@ def load_course_names(path: Path) -> list[str]:
 def build_inputs(root: Path) -> dict[str, list[str]]:
     candidates_path = root / "professors_candidates.json"
     names = load_names_from_txt(root / "professors.txt")
-    courses = load_course_names(root / "courses.xlsx")
+    load_course_names(root / "courses.xlsx")
     if candidates_path.is_file():
         data = json.loads(candidates_path.read_text(encoding="utf-8"))
         inputs: dict[str, list[str]] = {}
         for name in names:
             items = data.get(name, [])
-            lines = [f"- ({it.get('date','')}) {it['text'][:420]}" for it in items[:32]]
+            lines = [f"- ({it.get('date', '')}) {it['text'][:420]}" for it in items[:32]]
             inputs[name] = lines
         for name, items in data.items():
             if name not in inputs and items:
-                inputs[name] = [f"- ({it.get('date','')}) {it['text'][:420]}" for it in items[:32]]
+                inputs[name] = [f"- ({it.get('date', '')}) {it['text'][:420]}" for it in items[:32]]
         return inputs
     # fallen back to professors.txt
     raw = (root / "professors.txt").read_text(encoding="utf-8")
@@ -162,7 +166,7 @@ def ask_model(name: str, lines: list[str], courses: list[str]) -> dict:
         },
     }
     last_err = ""
-    for attempt in range(2):
+    for _attempt in range(2):
         resp = requests.post(f"{OLLAMA_HOST}/api/chat", json=payload, timeout=TIMEOUT)
         resp.raise_for_status()
         data = resp.json()
@@ -213,7 +217,7 @@ def main() -> None:
                 obj[key] = obj.get(key) if isinstance(obj.get(key), list) else []
             profiles[name] = obj
             print(f"[{index}/{len(inputs)}] ✅ {name} — {obj['summary'][:80]}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             failed.append(name)
             print(f"[{index}/{len(inputs)}] ⚠️ {name}: {exc}", file=sys.stderr)
     out = {

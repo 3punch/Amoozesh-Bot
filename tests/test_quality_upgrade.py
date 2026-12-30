@@ -13,17 +13,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from knowledge.anonymize import anonymize_sender, anonymize_text, has_pii
-from knowledge.claims import (
+import resilience  # noqa: E402
+from knowledge.anonymize import anonymize_sender, anonymize_text, has_pii  # noqa: E402
+from knowledge.claims import (  # noqa: E402
     _canon_entity,
     build_index,
     extract_all,
-    is_candidate,
     validate_claim,
 )
-from knowledge.conversation import ConversationMessage, context_block, load_conversation
-from knowledge.rag import build_claim_context, claim_line, load as load_index, wanted_aspects
-import resilience
+from knowledge.conversation import ConversationMessage, context_block, load_conversation  # noqa: E402
+from knowledge.rag import build_claim_context, claim_line, wanted_aspects  # noqa: E402
+from knowledge.rag import load as load_index  # noqa: E402
 
 
 class TestAnonymize(unittest.TestCase):
@@ -55,8 +55,23 @@ class TestConversation(unittest.TestCase):
                 json.dumps(
                     {
                         "messages": [
-                            {"id": 10, "type": "message", "date": "2026-01-01T10:00:00", "from": "", "from_id": "u1", "text": "استاد رضا کارگر چطوره؟"},
-                            {"id": 11, "type": "message", "date": "2026-01-01T10:01:00", "from": "", "from_id": "u2", "text": "خوبه نمره هم ۱۶ میده", "reply_to_message_id": 10},
+                            {
+                                "id": 10,
+                                "type": "message",
+                                "date": "2026-01-01T10:00:00",
+                                "from": "",
+                                "from_id": "u1",
+                                "text": "استاد رضا کارگر چطوره؟",
+                            },
+                            {
+                                "id": 11,
+                                "type": "message",
+                                "date": "2026-01-01T10:01:00",
+                                "from": "",
+                                "from_id": "u2",
+                                "text": "خوبه نمره هم ۱۶ میده",
+                                "reply_to_message_id": 10,
+                            },
                         ]
                     },
                     ensure_ascii=False,
@@ -76,8 +91,14 @@ class TestConversation(unittest.TestCase):
 class TestClaims(unittest.TestCase):
     def setUp(self):
         self.msg = ConversationMessage(
-            message_id=42, date="2026-02-01", year="2026", sender="user_abcd",
-            text="رسولی شنیدم بد نمره میده", reply_to=None, thread_id=42, depth=0,
+            message_id=42,
+            date="2026-02-01",
+            year="2026",
+            sender="user_abcd",
+            text="رسولی شنیدم بد نمره میده",
+            reply_to=None,
+            thread_id=42,
+            depth=0,
             source={"export": "result.json", "message_id": 42, "date": "2026-02-01"},
         )
         self.names = {"حمید رسولی", "رضا کارگر"}
@@ -89,15 +110,38 @@ class TestClaims(unittest.TestCase):
         self.assertIsNone(_canon_entity(" فلاح ", self.names))
 
     def test_question_claim_rejected(self):
-        raw = {"professor": "رسولی", "aspect": "grading", "claim": "ترم پیش چطور نمره داد؟", "polarity": "neutral", "evidence": "direct", "confidence": 0.9}
-        self.assertIsNone(validate_claim(raw, self.msg, "ترم پیش چطور نمره داد؟", self.names, set()))
+        raw = {
+            "professor": "رسولی",
+            "aspect": "grading",
+            "claim": "ترم پیش چطور نمره داد؟",
+            "polarity": "neutral",
+            "evidence": "direct",
+            "confidence": 0.9,
+        }
+        self.assertIsNone(
+            validate_claim(raw, self.msg, "ترم پیش چطور نمره داد؟", self.names, set())
+        )
 
     def test_fabricated_number_rejected(self):
-        raw = {"professor": "رسولی", "aspect": "grading", "claim": "نمره ۱۹ میده", "polarity": "negative", "evidence": "direct", "confidence": 0.9}
+        raw = {
+            "professor": "رسولی",
+            "aspect": "grading",
+            "claim": "نمره ۱۹ میده",
+            "polarity": "negative",
+            "evidence": "direct",
+            "confidence": 0.9,
+        }
         self.assertIsNone(validate_claim(raw, self.msg, "رسولی بد نمره میده", self.names, set()))
 
     def test_hearsay_confidence_not_over_penalized(self):
-        raw = {"professor": "رسولی", "aspect": "grading", "claim": "رسولی شنیدم بد نمره میده", "polarity": "negative", "evidence": "hearsay", "confidence": 0.9}
+        raw = {
+            "professor": "رسولی",
+            "aspect": "grading",
+            "claim": "رسولی شنیدم بد نمره میده",
+            "polarity": "negative",
+            "evidence": "hearsay",
+            "confidence": 0.9,
+        }
         claim = validate_claim(raw, self.msg, "رسولی شنیدم بد نمره میده", self.names, set())
         self.assertIsNotNone(claim)
         self.assertEqual(claim["status"], "verified")
@@ -111,11 +155,29 @@ class TestClaims(unittest.TestCase):
 
             def extract(self, block):
                 self.calls += 1
-                return [{"professor": "رسولی", "aspect": "grading", "claim": "رسولی بد نمره میده", "polarity": "negative", "evidence": "direct", "confidence": 0.9}]
+                return [
+                    {
+                        "professor": "رسولی",
+                        "aspect": "grading",
+                        "claim": "رسولی بد نمره میده",
+                        "polarity": "negative",
+                        "evidence": "direct",
+                        "confidence": 0.9,
+                    }
+                ]
 
         msgs = [
-            ConversationMessage(message_id=i, date="2026-02-01", year="2026", sender="u", text="رسولی بد نمره میده " + "توضیح", reply_to=None, thread_id=i, depth=0,
-                                source={"export": "t", "message_id": i, "date": "2026-02-01"})
+            ConversationMessage(
+                message_id=i,
+                date="2026-02-01",
+                year="2026",
+                sender="u",
+                text="رسولی بد نمره میده " + "توضیح",
+                reply_to=None,
+                thread_id=i,
+                depth=0,
+                source={"export": "t", "message_id": i, "date": "2026-02-01"},
+            )
             for i in (1, 2)
         ]
         keys = [("رسولی", "حمید رسولی")]
@@ -132,8 +194,34 @@ class TestClaims(unittest.TestCase):
             self.assertEqual(len(second), 2)
 
     def test_build_index_marks_conflicts(self):
-        pos = validate_claim({"professor": "رسولی", "aspect": "grading", "claim": "رسولی نمره خوب میده", "polarity": "positive", "evidence": "direct", "confidence": 0.9}, self.msg, "رسولی نمره خوب میده", self.names, set())
-        neg = validate_claim({"professor": "رسولی", "aspect": "grading", "claim": "رسولی بد نمره میده", "polarity": "negative", "evidence": "direct", "confidence": 0.9}, self.msg, "رسولی بد نمره میده", self.names, set())
+        pos = validate_claim(
+            {
+                "professor": "رسولی",
+                "aspect": "grading",
+                "claim": "رسولی نمره خوب میده",
+                "polarity": "positive",
+                "evidence": "direct",
+                "confidence": 0.9,
+            },
+            self.msg,
+            "رسولی نمره خوب میده",
+            self.names,
+            set(),
+        )
+        neg = validate_claim(
+            {
+                "professor": "رسولی",
+                "aspect": "grading",
+                "claim": "رسولی بد نمره میده",
+                "polarity": "negative",
+                "evidence": "direct",
+                "confidence": 0.9,
+            },
+            self.msg,
+            "رسولی بد نمره میده",
+            self.names,
+            set(),
+        )
         idx = build_index([pos, neg], "qwen3.5:4b", "result.json")
         self.assertEqual(idx["counts"]["conflicts"], 1)
         self.assertEqual(len(idx["profiles"]["حمید رسولی"]["conflicts"]), 1)
@@ -149,8 +237,26 @@ class TestRAG(unittest.TestCase):
                     "حمید رسولی": {
                         "verified": [],
                         "conflicting": [
-                            {"claim_id": "a", "status": "conflicting", "aspect": "grading", "polarity": "positive", "confidence": 0.9, "evidence": "direct", "claim": "نمره خوب میده", "source": {"date": "2026-02-01", "message_id": 1}},
-                            {"claim_id": "b", "status": "conflicting", "aspect": "grading", "polarity": "negative", "confidence": 0.9, "evidence": "hearsay", "claim": "بد نمره میده", "source": {"date": "2026-02-01", "message_id": 2}},
+                            {
+                                "claim_id": "a",
+                                "status": "conflicting",
+                                "aspect": "grading",
+                                "polarity": "positive",
+                                "confidence": 0.9,
+                                "evidence": "direct",
+                                "claim": "نمره خوب میده",
+                                "source": {"date": "2026-02-01", "message_id": 1},
+                            },
+                            {
+                                "claim_id": "b",
+                                "status": "conflicting",
+                                "aspect": "grading",
+                                "polarity": "negative",
+                                "confidence": 0.9,
+                                "evidence": "hearsay",
+                                "claim": "بد نمره میده",
+                                "source": {"date": "2026-02-01", "message_id": 2},
+                            },
                         ],
                         "conflicts": [{"aspect": "grading", "positive": ["a"], "negative": ["b"]}],
                         "unverified": [],
@@ -169,7 +275,18 @@ class TestRAG(unittest.TestCase):
 
             # جایگزینی فایل بدون restart: تغییر بلافاصله دیده می‌شود
             idx["profiles"]["حمید رسولی"]["conflicts"] = []
-            idx["profiles"]["حمید رسولی"]["verified"] = [{"claim_id": "c", "status": "verified", "aspect": "grading", "polarity": "positive", "confidence": 0.95, "evidence": "form", "claim": "تجربهٔ تازه ۱۴۰۵", "source": {"date": "2026-12-01", "message_id": 99}}]
+            idx["profiles"]["حمید رسولی"]["verified"] = [
+                {
+                    "claim_id": "c",
+                    "status": "verified",
+                    "aspect": "grading",
+                    "polarity": "positive",
+                    "confidence": 0.95,
+                    "evidence": "form",
+                    "claim": "تجربهٔ تازه ۱۴۰۵",
+                    "source": {"date": "2026-12-01", "message_id": 99},
+                }
+            ]
             path.write_text(json.dumps(idx, ensure_ascii=False), encoding="utf-8")
             os.utime(path, (time.time() + 2, time.time() + 2))
             text2, _ = build_claim_context("نمره دهی؟", ["حمید رسولی"], path=path)
@@ -178,7 +295,10 @@ class TestRAG(unittest.TestCase):
 
     def test_aspects_and_labels(self):
         self.assertIn("grading", wanted_aspects("نمره دهیش چطوره؟"))
-        self.assertIn("تأییدنشده", claim_line({"claim": "x", "confidence": 0.2, "status": "unverified"}, "تأییدنشده"))
+        self.assertIn(
+            "تأییدنشده",
+            claim_line({"claim": "x", "confidence": 0.2, "status": "unverified"}, "تأییدنشده"),
+        )
 
 
 class TestResilience(unittest.TestCase):
@@ -190,7 +310,9 @@ class TestResilience(unittest.TestCase):
             (base / "knowledge_base.txt").write_text("x" * 100, encoding="utf-8")
             (base / "curriculum.pdf").write_text("x" * 100, encoding="utf-8")
             hb = base / "heartbeat.json"
-            status = resilience.health_check(base, heartbeat_path=hb, logger=resilience.StructuredLogger(base / "events.jsonl"))
+            status = resilience.health_check(
+                base, heartbeat_path=hb, logger=resilience.StructuredLogger(base / "events.jsonl")
+            )
             self.assertTrue(status.ok)
             self.assertTrue((base / "events.jsonl").is_file())
             self.assertFalse(resilience.is_heartbeat_stale(hb, max_age_seconds=900))
@@ -216,7 +338,10 @@ class TestResilience(unittest.TestCase):
                 raise ValueError("tmp")
             return "ok"
 
-        self.assertEqual(resilience.retry_with_backoff(flaky, attempts=3, base=0.01, exceptions=(ValueError,)), "ok")
+        self.assertEqual(
+            resilience.retry_with_backoff(flaky, attempts=3, base=0.01, exceptions=(ValueError,)),
+            "ok",
+        )
         cb = resilience.CircuitBreaker(fail_threshold=2, cooldown=0.1, clock=lambda: 0.0)
         cb.record_failure()
         self.assertFalse(cb.is_open)

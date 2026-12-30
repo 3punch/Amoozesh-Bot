@@ -10,7 +10,6 @@ import os
 import random
 import shutil
 import signal
-import sys
 import threading
 import time
 import uuid
@@ -56,7 +55,10 @@ class StructuredLogger:
                 self.path.write_text("", encoding="utf-8")
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
-        print(f"[{record['ts']}] [{level}] {event} {json.dumps(detail, ensure_ascii=False, default=str)}", flush=True)
+        print(
+            f"[{record['ts']}] [{level}] {event} {json.dumps(detail, ensure_ascii=False, default=str)}",
+            flush=True,
+        )
         return record
 
 
@@ -98,7 +100,9 @@ def health_check(
         checks["token"] = True
 
     required = ("courses.xlsx", "professors.txt", "knowledge_base.txt", "curriculum.pdf")
-    checks["data_files"] = all((base / f).is_file() and (base / f).stat().st_size > 50 for f in required)
+    checks["data_files"] = all(
+        (base / f).is_file() and (base / f).stat().st_size > 50 for f in required
+    )
 
     idx = base / "knowledge_index.json"
     if idx.is_file():
@@ -132,11 +136,15 @@ def health_check(
         except requests.RequestException:
             pass
 
-    (logger or LOGGER).log("health_check", "INFO" if status.ok else "WARNING", ok=status.ok, checks=checks)
+    (logger or LOGGER).log(
+        "health_check", "INFO" if status.ok else "WARNING", ok=status.ok, checks=checks
+    )
     return status
 
 
-def is_heartbeat_stale(path: Path | None = None, max_age_seconds: int = 900, now: float | None = None) -> bool:
+def is_heartbeat_stale(
+    path: Path | None = None, max_age_seconds: int = 900, now: float | None = None
+) -> bool:
     target = path or (STATE_DIR / "heartbeat.json")
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
@@ -219,19 +227,22 @@ def retry_with_backoff(
     for attempt in range(1, max(1, attempts) + 1):
         try:
             return fn()
-        except exceptions as exc:
+        except exceptions as exc:  # noqa: PERF203
             last = exc
             if attempt >= attempts:
                 break
-            wait = min(cap, base * (2 ** (attempt - 1))) + random.uniform(0, 0.3)
+            wait = min(cap, base * (2 ** (attempt - 1))) + random.uniform(0, 0.3)  # noqa: S311
             if deadline is not None and time.time() + wait >= deadline:
                 break
-            (logger or LOGGER).log("retry", "WARNING", attempt=attempt, wait_s=round(wait, 2), error=str(exc)[:200])
+            (logger or LOGGER).log(
+                "retry", "WARNING", attempt=attempt, wait_s=round(wait, 2), error=str(exc)[:200]
+            )
             if on_retry:
                 on_retry(attempt, exc)
             time.sleep(wait)
-    assert last is not None
-    raise last
+    if last is not None:
+        raise last
+    raise RuntimeError("retry failed without an exception")
 
 
 class CircuitBreaker:
@@ -279,7 +290,9 @@ class CircuitBreaker:
         return value
 
 
-def install_signal_handlers(stop_event: threading.Event, logger: StructuredLogger | None = None) -> None:
+def install_signal_handlers(
+    stop_event: threading.Event, logger: StructuredLogger | None = None
+) -> None:
     def handler(signum, _frame):
         (logger or LOGGER).log("shutdown_signal", "INFO", signal=signum)
         stop_event.set()
@@ -287,5 +300,5 @@ def install_signal_handlers(stop_event: threading.Event, logger: StructuredLogge
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             signal.signal(sig, handler)
-        except (ValueError, OSError):
+        except (ValueError, OSError):  # noqa: PERF203
             pass  # خارج از thread اصلی
