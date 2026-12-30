@@ -15,7 +15,7 @@ import json
 import time
 from pathlib import Path
 
-from knowledge.claims import TeacherClient, build_index, extract_all, is_candidate
+from knowledge.claims import TeacherClient, _load_checkpoint, build_index, extract_all, is_candidate
 from knowledge.conversation import load_conversation
 from update_data import build_matcher, load_courses_professors, load_existing
 
@@ -80,6 +80,20 @@ def load_form_professors(export_path: str) -> set[str]:
     return names
 
 
+def _write_outputs(root: Path, claims: list[dict], index: dict) -> None:
+    def atomic_write(path: Path, content: str) -> None:
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(path)
+
+    atomic_write(
+        root / "claims.jsonl", "\n".join(json.dumps(c, ensure_ascii=False) for c in claims) + "\n"
+    )
+    atomic_write(
+        root / "knowledge_index.json", json.dumps(index, ensure_ascii=False, indent=1) + "\n"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--export", required=True)
@@ -96,6 +110,11 @@ def main() -> None:
         "--fresh", action="store_true", help="نادیده گرفتن پیشرفت قبلی و شروع دوباره"
     )
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--from-checkpoint",
+        action="store_true",
+        help="فقط فهرست دانش را از پیشرفت ذخیره‌شده بساز (بدون فراخوانی مدل)",
+    )
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent
@@ -115,9 +134,18 @@ def main() -> None:
     if args.dry_run:
         return
 
+    checkpoint = None if args.dry_run or args.checkpoint == "-" else (root / args.checkpoint)
+    if args.from_checkpoint:
+        if checkpoint is None:
+            raise SystemExit("--from-checkpoint نیاز به فایل checkpoint دارد")
+        _, claims = _load_checkpoint(checkpoint)
+        index = build_index(claims, args.teacher, Path(args.export).name)
+        _write_outputs(root, claims, index)
+        print(f"[۳] ✅ فهرست از checkpoint: {index['counts']}")
+        return
+
     teacher = TeacherClient(args.teacher, args.host)
     print(f"[۳] استخراج ادعا با {teacher.model}…")
-    checkpoint = None if args.dry_run or args.checkpoint == "-" else (root / args.checkpoint)
     claims = extract_all(
         messages,
         teacher,
@@ -131,17 +159,7 @@ def main() -> None:
     )
     index = build_index(claims, teacher.model, Path(args.export).name)
 
-    def atomic_write(path: Path, content: str) -> None:
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(content, encoding="utf-8")
-        tmp.replace(path)
-
-    atomic_write(
-        root / "claims.jsonl", "\n".join(json.dumps(c, ensure_ascii=False) for c in claims) + "\n"
-    )
-    atomic_write(
-        root / "knowledge_index.json", json.dumps(index, ensure_ascii=False, indent=1) + "\n"
-    )
+    _write_outputs(root, claims, index)
     print(f"[۴] ✅ {index['counts']}")
     print(
         f"    teacher: {teacher.calls} calls, {teacher.tokens} tokens, "
