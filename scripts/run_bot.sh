@@ -18,7 +18,9 @@ BOT_RUN_MINUTES="${BOT_RUN_MINUTES:-325}"
 BOT_JOB_MINUTES="${BOT_JOB_MINUTES:-340}"
 CHECK_UPDATES="${CHECK_UPDATES:-1}"
 
-job_deadline=$(( $(date +%s) + BOT_JOB_MINUTES * 60 ))
+# مهلت از شروع خود job حساب می‌شود تا setup/دانلود مدل هم از آن کسر شود
+job_start="${JOB_STARTED_AT:-$(date +%s)}"
+job_deadline=$(( job_start + BOT_JOB_MINUTES * 60 ))
 attempt=0
 backoff=5
 

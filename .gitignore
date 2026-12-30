@@ -78,3 +78,6 @@ Desktop.ini
 *.obj
 bin/
 obj/
+
+# Intermediate distillation candidates (regenerate with update_data.py)
+professors_candidates.json
