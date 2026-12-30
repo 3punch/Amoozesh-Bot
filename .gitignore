@@ -81,3 +81,6 @@ obj/
 
 # Intermediate distillation candidates (regenerate with update_data.py)
 professors_candidates.json
+
+# Optional LoRA adapters
+lora_adapter/

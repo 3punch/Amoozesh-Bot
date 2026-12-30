@@ -79,6 +79,16 @@ OLLAMA_HOST=http://127.0.0.1:11434 MODEL_NAME=qwen3.5:4b python distill.py
 `distilled_professors.json` (شناسنامه‌ی فشرده و ساختاریافته) می‌سازد تا مدل‌های
 کوچک محلی هم با زمینه‌ی کوتاه پاسخ دقیق بدهند.
 
+### LoRA اختیاری (تقویت قالب و وفاداری مدل کوچک)
+
+```bash
+python build_lora_dataset.py       # ۱۴۱ نمونهٔ مستند و بدون توهم عددی
+python train_lora.py               # LoRA/QLoRA روی google/gemma-3-2b-it (HF_TOKEN لازم است)
+```
+
+LoRA مکمل RAG است، نه جایگزین آن؛ حقایق هر ترم از `distilled_professors.json`
+و جدول دروس می‌آیند. وزن adapterها در `.gitignore` قرار دارد.
+
 ## توسعه و کنترل کیفیت
 
 ```bash
