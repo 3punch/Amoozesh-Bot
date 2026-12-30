@@ -27,6 +27,7 @@ from transformers import (
 
 try:
     from transformers import BitsAndBytesConfig
+
     HAS_BNB = True
 except ImportError:
     BitsAndBytesConfig = None
@@ -51,9 +52,10 @@ class GroundedDataset(torch.utils.data.Dataset):
         self.rows = []
         for ex in examples:
             msgs = ex["messages"]
-            prompt = "".join(
-                f"<{m['role']}>\n{m['content']}\n</{m['role']}>\n" for m in msgs[:-1]
-            ) + "<assistant>\n"
+            prompt = (
+                "".join(f"<{m['role']}>\n{m['content']}\n</{m['role']}>\n" for m in msgs[:-1])
+                + "<assistant>\n"
+            )
             answer = msgs[-1]["content"] + tokenizer.eos_token
             p_ids = tokenizer.encode(prompt, add_special_tokens=False)
             a_ids = tokenizer.encode(answer, add_special_tokens=False)

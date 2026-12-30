@@ -17,12 +17,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from collections import defaultdict
 from pathlib import Path
-import xml.etree.ElementTree as ET
 
 DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 LINK_RE = re.compile(r"(?:https?://|t\.me/)\S+")
@@ -35,11 +34,45 @@ DAY_NAMES = ("یکشنبه", "سه شنبه", "چهارشنبه", "پنجشنب�
 TIME_RE = re.compile(r"\d{1,2}:\d{2}")
 
 OPINION_MARKERS = (
-    "نمره", "حضور", "غیاب", "امتحان", "میانترم", "میان‌ترم", "جزوه", "تدریس",
-    "اکی", "اوکی", "عالی", "خوب", "بد ", "افتضاح", "پاس", "سخت", "راحت",
-    "پیشنهاد", "منصف", "سختگیر", "تجربه", "داشتم", "برداشتم", "نمره‌دهی",
-    "تصحیح", "سوال", "تست", "تشریحی", "ارفاق", "دست باز", "داغون", "علیه",
-    "قوی", "ضعیف", "مسلط", "توضیح", "کلاس", "خوبه", "بده",
+    "نمره",
+    "حضور",
+    "غیاب",
+    "امتحان",
+    "میانترم",
+    "میان‌ترم",
+    "جزوه",
+    "تدریس",
+    "اکی",
+    "اوکی",
+    "عالی",
+    "خوب",
+    "بد ",
+    "افتضاح",
+    "پاس",
+    "سخت",
+    "راحت",
+    "پیشنهاد",
+    "منصف",
+    "سختگیر",
+    "تجربه",
+    "داشتم",
+    "برداشتم",
+    "نمره‌دهی",
+    "تصحیح",
+    "سوال",
+    "تست",
+    "تشریحی",
+    "ارفاق",
+    "دست باز",
+    "داغون",
+    "علیه",
+    "قوی",
+    "ضعیف",
+    "مسلط",
+    "توضیح",
+    "کلاس",
+    "خوبه",
+    "بده",
 )
 QUESTION_MARKERS = ("؟", "?", "چجور", "چطور", "چیه", "میدونه", "می‌دونه", "کسی", "داره", "آیا")
 
@@ -86,15 +119,15 @@ def load_courses_professors(path: Path) -> list[str]:
     with zipfile.ZipFile(path) as z:
         shared = []
         if "xl/sharedStrings.xml" in z.namelist():
-            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
-            for si in root.findall("m:si", ns):
-                shared.append(
-                    "".join(
-                        t.text or ""
-                        for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")
-                    )
+            root = ET.fromstring(z.read("xl/sharedStrings.xml"))  # noqa: S314
+            shared.extend(
+                "".join(
+                    t.text or ""
+                    for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")
                 )
-        sheet = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+                for si in root.findall("m:si", ns)
+            )
+        sheet = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))  # noqa: S314
         rows = []
         for row in sheet.findall(".//m:sheetData/m:row", ns):
             vals = []
@@ -106,7 +139,9 @@ def load_courses_professors(path: Path) -> list[str]:
                 elif inline is not None:
                     val = "".join(
                         t.text or ""
-                        for t in inline.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")
+                        for t in inline.iter(
+                            "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t"
+                        )
                     )
                 elif v is not None:
                     val = v.text or ""
@@ -185,9 +220,11 @@ def build_matcher(names: list[str]):
     # نام کامل و نام خانوادگی یکتا را آماده کن
     keys = []
     for e in entries:
-        for size in (min(4, len(e["tokens"])), min(3, len(e["tokens"])), 2):
-            if size >= 2:
-                keys.append((" ".join(e["tokens"][-size:]), e["name"]))
+        keys.extend(
+            (" ".join(e["tokens"][-size:]), e["name"])
+            for size in (min(4, len(e["tokens"])), min(3, len(e["tokens"])), 2)
+            if size >= 2
+        )
         if surname_owners.get(e["surname"]) == 1 and e["surname"] not in PARTICLES:
             keys.append((e["surname"], e["name"]))
     keys = sorted(set(keys), key=lambda kv: -len(kv[0].split()))
@@ -288,7 +325,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=".", help="ریشه‌ی ریپو")
     parser.add_argument("--export", required=True, help="مسیر result.json جدید")
-    parser.add_argument("--extra", nargs="*", default=[], help="اکسپورت‌های قدیمی‌تر مانند result1.json")
+    parser.add_argument(
+        "--extra", nargs="*", default=[], help="اکسپورت‌های قدیمی‌تر مانند result1.json"
+    )
     args = parser.parse_args()
 
     root = Path(args.root)
@@ -311,7 +350,9 @@ def main() -> None:
     total_added = 0
     for name, old_comments in existing:
         existing_keys = {dedupe_key(c) for c in old_comments}
-        fresh = [c for c in all_candidates.get(name, []) if dedupe_key(c["text"]) not in existing_keys]
+        fresh = [
+            c for c in all_candidates.get(name, []) if dedupe_key(c["text"]) not in existing_keys
+        ]
         fresh.sort(key=lambda item: (-item["score"], -int(item["date"][:4] or 0)))
         added = [c["text"] for c in fresh[:MAX_NEW_PER_PROF]]
         total_added += len(added)
@@ -337,13 +378,13 @@ def main() -> None:
     compact = {
         name: [
             {"text": c["text"], "date": c["date"], "score": c["score"], "source": c["source"]}
-            for c in sorted(items, key=lambda x: (-x["score"], -int(x["date"][:4] or 0)))[:MAX_NEW_PER_PROF]
+            for c in sorted(items, key=lambda x: (-x["score"], -int(x["date"][:4] or 0)))[
+                :MAX_NEW_PER_PROF
+            ]
         ]
         for name, items in all_candidates.items()
     }
-    candidate_file.write_text(
-        json.dumps(compact, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
+    candidate_file.write_text(json.dumps(compact, ensure_ascii=False, indent=1), encoding="utf-8")
 
     total_comments = sum(len(comments) for _, comments in profiles)
     print(

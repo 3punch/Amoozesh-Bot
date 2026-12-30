@@ -54,6 +54,9 @@ while :; do
   attempt=$(( attempt + 1 ))
   log "شروع تلاش #$attempt — ربات $run_minutes دقیقه اجرا می‌شود."
 
+  # ثبت Heartbeat و لاگ ساختاریافته پیش از هر تلاش (غیربحرانی)
+  python scripts/health_probe.py --soft >/dev/null 2>&1 || true
+
   RUN_DURATION_MINUTES="$run_minutes" python EntekhabVahedBot.py
   code=$?
 

@@ -44,6 +44,9 @@ MAX_PROFESSORS = 3
 # چند جمله‌ی «شواهد کلیدی» برای هر استاد (خلاصه‌ی ماشینی، پیش از متن خام)
 MAX_EVIDENCE = 8
 EVIDENCE_CHARS = 260
+# لایهٔ ادعاهای مستند (RAG): با جایگزینی knowledge_index.json بدون آموزش مجدد به‌روز می‌شود.
+CLAIM_RAG = os.getenv("CLAIM_RAG", "1") == "1"
+CLAIM_RAG_CHARS = int(os.getenv("CLAIM_RAG_CHARS", "1600"))
 
 # ---------------------------------------------------------------- ساخت زمینه
 
@@ -266,6 +269,23 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
         sections.insert(
             0, ("خلاصه‌ی تقطیرشده و قابل استناد (از تحلیل آفلاین نظرات)", distilled_text)
         )
+
+    # ادعاهای مستند با منبع/تاریخ/اطمینان و تعارض‌های آشکار؛ جایگزین دانش ساکن نیست،
+    # مکمل آن است تا اطلاعات تازه بدون بازآموزی مدل در دسترس باشند.
+    if CLAIM_RAG and named:
+        try:
+            from knowledge.rag import build_claim_context
+
+            claim_context, claim_stats = build_claim_context(
+                query, named, max_chars=min(CLAIM_RAG_CHARS, max(600, DEEP_CONTEXT_CHARS // 4))
+            )
+            if claim_context:
+                sections.insert(
+                    1, ("ادعاهای مستند (منبع، تاریخ، اطمینان؛ تعارض‌ها دوطرفه)", claim_context)
+                )
+            meta["claim_rag"] = claim_stats
+        except ImportError:
+            meta["claim_rag"] = {"claims": 0, "conflicts": 0, "sources": []}
 
     # متن خام آخرین بخش است تا بریدن بودجه، حقایق ساختاریافته را حذف نکند.
     if named and bodies:

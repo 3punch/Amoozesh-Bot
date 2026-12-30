@@ -166,6 +166,12 @@ jobs:
             exit 1
           fi
 
+      - name: Health check and heartbeat
+        continue-on-error: true
+        env:
+          BOT_TOKEN_ENV: TELEGRAM_BOT_TOKEN
+        run: python scripts/health_probe.py --soft
+
       - name: Run Telegram Bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

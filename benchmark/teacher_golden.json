@@ -1,0 +1,18 @@
+{
+  "note": "مجموعهٔ ثابت ۱۲ بستر مکالمهٔ واقعی (ناشناس‌سازی‌شده) از result.json برای مقایسهٔ مدل‌های استخراج ادعا. انتظارات بر اساس متن منبع تعیین شده‌اند.",
+  "export": "result.json",
+  "items": [
+    {"id": "hearsay-rasouli", "message_id": 601, "expect_empty": false, "professor": "حمید رسولی", "aspect": "grading", "polarity": "negative", "evidence": "hearsay", "must_mention": ["رسولی"]},
+    {"id": "hearsay-yousefi", "message_id": 613, "expect_empty": false, "professor": "اسماعیل یوسفی", "aspect": "grading", "polarity": "positive", "evidence": "hearsay", "must_mention": ["یوسفی"]},
+    {"id": "hearsay-nejat", "message_id": 722, "expect_empty": false, "professor": "رحیمه نجات", "aspect": "teaching", "polarity": "positive", "evidence": "hearsay", "must_mention": ["نجات"]},
+    {"id": "form-fallah", "message_id": 3893, "expect_empty": false, "professor": "نیلوفر فلاح", "aspect": "grading", "polarity": "negative", "evidence": "form", "must_mention": ["فلاح"]},
+    {"id": "form-asadi", "message_id": 12326, "expect_empty": false, "professor": "همت اسدی", "aspect": "attendance", "polarity": "neutral", "evidence": "form", "must_mention": ["اسدی"]},
+    {"id": "form-yousefi", "message_id": 20647, "expect_empty": false, "professor": "اسماعیل یوسفی", "aspect": "behavior", "polarity": "negative", "evidence": "form", "must_mention": ["یوسفی"]},
+    {"id": "pronoun-kargar", "message_id": 6851, "expect_empty": false, "professor": "کارگر", "aspect": "grading", "polarity": "positive", "evidence": "direct", "must_mention": ["کارگر"]},
+    {"id": "question-only-1", "message_id": 590, "expect_empty": true, "professor": null, "aspect": null, "polarity": null, "evidence": null, "must_mention": []},
+    {"id": "question-only-2", "message_id": 606, "expect_empty": true, "professor": null, "aspect": null, "polarity": null, "evidence": null, "must_mention": []},
+    {"id": "joke-grades", "message_id": 3452, "expect_empty": true, "professor": null, "aspect": null, "polarity": null, "evidence": null, "must_mention": []},
+    {"id": "availability-2026", "message_id": 47584, "expect_empty": false, "professor": "آژینی", "aspect": "availability", "polarity": "neutral", "evidence": "direct", "must_mention": ["آژینی", "رستمی"]},
+    {"id": "availability-reply", "message_id": 47601, "expect_empty": false, "professor": "لطفی", "aspect": "availability", "polarity": "neutral", "evidence": "hearsay", "must_mention": ["لطفی"]}
+  ]
+}
