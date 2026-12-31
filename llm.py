@@ -30,7 +30,7 @@ THINK = os.getenv("THINK", "0") == "1"
 
 def is_thinking_model(name: str | None = None) -> bool:
     """مدل‌های Qwen3 در حالت خاموش هم نیاز به «/no_think» دارند."""
-    return (name or MODEL_NAME).lower().startswith("qwen3")
+    return "qwen3" in (name or MODEL_NAME).lower()
 
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
