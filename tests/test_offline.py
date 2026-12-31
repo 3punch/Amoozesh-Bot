@@ -977,8 +977,8 @@ def test_workflows():
         "runs-on: [self-hosted, amoozesh-bot]" not in yml,
     )
     check(
-        "مدل محلی gemma3:2b برای تحلیل خودکار تنظیم شده",
-        "MODEL_NAME: gemma3:2b" in yml,
+        "مدل محلی Qwen3-8B برای تحلیل خودکار تنظیم شده",
+        "MODEL_NAME: hf.co/Qwen/Qwen3-8B-GGUF:Q4_K_M" in yml,
     )
     check(
         "تحلیل مدل برای هر پیام به‌طور پیش‌فرض فعال است",
