@@ -117,7 +117,11 @@ jobs:
               echo "- اجرا: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
               echo
               echo '```'
-              tail -60 /tmp/tests.txt
+              # نام تست‌های شکست‌خورده اول بیاید؛ tail تنها، آن‌ها را بیرون می‌انداخت
+              # و Issue بدون دلیل مشخص می‌ماند.
+              grep -n "❌" /tmp/tests.txt | head -20 || true
+              echo
+              tail -25 /tmp/tests.txt
               echo '```'
             } > /tmp/body.md
             num=$(gh issue list --state open --limit 50 --json number,title \

@@ -42,7 +42,9 @@ STATE_PATH = os.getenv("QUOTA_STATE_PATH", ".state/quotas.json")
 STATE_BRANCH = os.getenv("QUOTA_STATE_BRANCH", "bot-state")
 STATE_FILE = os.getenv("QUOTA_STATE_FILE", ".state/quotas.json")
 PERSIST = os.getenv("QUOTA_PERSIST", "1") != "0"
-KEEP_DAYS = int(os.getenv("QUOTA_KEEP_DAYS", "3") or 3)
+# نام مستندشده در .env.example «KEEP_DAYS» است؛ «QUOTA_KEEP_DAYS» برای
+# سازگاری با تنظیمات قدیمی‌تر نگه داشته شده است.
+KEEP_DAYS = int(os.getenv("KEEP_DAYS") or os.getenv("QUOTA_KEEP_DAYS") or 3)
 
 try:  # دقیق‌ترین حالت
     from zoneinfo import ZoneInfo

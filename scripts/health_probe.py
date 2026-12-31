@@ -23,11 +23,16 @@ def main() -> int:
     parser.add_argument(
         "--check-stale", type=int, default=0, help="اگر heartbeat قدیمی‌تر از این ثانیه باشد، کد ۱"
     )
-    parser.add_argument("--token-env", default=os.getenv("BOT_TOKEN_ENV", "BALE_BOT_TOKEN"))
+    parser.add_argument("--token-env", default=os.getenv("BOT_TOKEN_ENV", "TELEGRAM_BOT_TOKEN"))
     args = parser.parse_args()
 
     logger = resilience.StructuredLogger()
-    if args.check_stale > 0 and not resilience.is_heartbeat_stale(max_age_seconds=args.check_stale):
+    if args.check_stale > 0:
+        # heartbeat قدیمی یعنی نمونهٔ ربات معلق/مرده است؛ این حالت باید شکست
+        # گزارش شود، نه اینکه فقط یک لاگ بی‌اثر ثبت شود.
+        if resilience.is_heartbeat_stale(max_age_seconds=args.check_stale):
+            logger.log("heartbeat_stale", "ERROR", max_age_seconds=args.check_stale)
+            return 1
         logger.log("heartbeat_fresh", "INFO", max_age_seconds=args.check_stale)
 
     status = resilience.health_check(
