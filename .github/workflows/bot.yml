@@ -43,12 +43,6 @@ jobs:
       # تنها منبع پاسخ: مدل محلی. هر پیام با این مدل + ادعاهای مستند تحلیل می‌شود.
       MODEL_NAME: gemma3:4b
       UNCENSORED_LOCAL_ONLY: "1"
-      # --- تحلیل با مدل از طریق Dahl API (کلید در Secret مخزن: DAHL_API_KEY)
-      # اگر Secret نباشد، API_KEY خالی می‌ماند و ربات مثل قبل محلی است.
-      API_KEY: ${{ secrets.DAHL_API_KEY }}
-      API_BASE_URL: https://inference.dahl.global/v1
-      API_MODEL: deepseek-ai/DeepSeek-V4-Flash-0731
-      ENABLE_CLOUD_API: "1"
       # --- سهمیه‌ی روزانه‌ی هر کاربر (روی شاخه‌ی bot-state)
       QUOTA_PERSIST: "1"
       QUOTA_STATE_BRANCH: bot-state

@@ -938,7 +938,12 @@ def test_workflows():
         "MODEL_SUMMARY" not in yml and "DEEP_MODE" not in yml,
     )
     check("تحلیل محلی هرگز بی‌صدا به API نمی‌رود", 'UNCENSORED_LOCAL_ONLY: "1"' in yml)
-    check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)
+    check(
+        "هیچ کلید API ابری به ربات داده نمی‌شود",
+        "OPENROUTER_API_KEY" not in yml
+        and "DAHL_API_KEY" not in yml
+        and "ENABLE_CLOUD_API" not in yml,
+    )
     check("مدل محلی برای اجراهای بعدی cache می‌شود", "actions/cache@v4" in yml)
     check(
         "کلید کش به مدل gemma3:4b گره خورده است",
