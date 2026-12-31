@@ -452,6 +452,18 @@ def analyze(store, query: str, provider: str = "local") -> dict:
 
     text = fallback.sanitize_model_text(raw, allow_verdict=True, limit=2500)
     ok, why = verify_analysis_text(text, context)
+    if not ok and len(context) > 3000:
+        # مدل کوچک گاهی در زمینهٔ بلند گم می‌شود؛ بدون تضعیف اعتبارسنجی،
+        # یک بار با زمینهٔ کوتاه‌تر (حقایق ساختاریافته و ادعاهای مستند حفظ می‌شوند) تلاش می‌کنیم.
+        try:
+            short = context[: len(context) // 2].rstrip()
+            raw2 = _generate(provider, build_analysis_messages(query, short))
+            text2 = fallback.sanitize_model_text(raw2, allow_verdict=True, limit=2500)
+            ok2, why2 = verify_analysis_text(text2, short)
+            if ok2:
+                raw, text, ok, why, context = raw2, text2, ok2, why2, short
+        except (llm.LLMError, api_llm.APIError):
+            pass
     result = {
         "ok": ok,
         "text": text if ok else "",

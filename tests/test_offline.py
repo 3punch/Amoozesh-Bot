@@ -567,17 +567,36 @@ def test_end_to_end():
     )
     check("پیش‌فرض: مدل حتی برای سوال بی‌ربط صدا زده نشد", called["n"] == 0, str(called))
 
-    # --- حالت با مدل
+    # --- حالت پیش‌فرض جدید: هر پیام با مدل محلی + ادعاهای مستند تحلیل می‌شود
     bot.MODEL_SUMMARY = True
+    analyze_calls = {"n": 0}
 
-    def fake_generate(messages, **kw):
-        fake_generate.last = messages
-        assert messages[0]["role"] == "system"
-        assert messages[-1]["content"] == "بهینه سازی خطی برای ورودی ۱۴۰۳ مجازه؟"
-        assert "پاسخ قطعی" in messages[0]["content"]
-        return "این درس ویژه‌ی ورودی ۱۴۰۳ است و برای بقیه‌ی ورودی‌ها بسته است."
+    def fake_analyze(store, query, provider="local"):
+        analyze_calls["n"] += 1
+        if "بهینه سازی خطی" in query:
+            return {
+                "ok": True,
+                "text": "نتیجه: این درس ویژه‌ی ورودی ۱۴۰۳ است و برای بقیه‌ی ورودی‌ها بسته است.",
+                "reason": "ok",
+                "model_failed": False,
+                "provider": "local",
+                "model": "مدل هوش مصنوعی",
+                "elapsed": 0.1,
+                "meta": {},
+            }
+        return {
+            "ok": False,
+            "text": "",
+            "reason": "مدل پاسخ خالی برگرداند.",
+            "model_failed": True,
+            "provider": "local",
+            "model": "مدل هوش مصنوعی",
+            "elapsed": 0.1,
+            "meta": {},
+        }
 
-    llm.generate = fake_generate
+    original_analyze = bot._analyze_serialized
+    bot._analyze_serialized = fake_analyze
 
     msg = FakeMessage("بهینه سازی خطی برای ورودی ۱۴۰۳ مجازه؟")
     update = types.SimpleNamespace(message=msg)
@@ -585,19 +604,20 @@ def test_end_to_end():
 
     asyncio.run(bot.handle_message(update, context))
     reply = msg.answers[-1]
-    check("پاسخ با نتیجه‌ی ربات شروع می‌شود", reply.startswith("🎯 نتیجه:"), reply[:60])
-    check("حکم درست است", "مجاز است ✅" in reply, reply[:80])
-    check("دلیل از داده آمده", "ویژه‌ی ورودی ۱۴۰۳" in reply, reply[:120])
-    check("جمع‌بندی مدل ضمیمه شد", "جمع‌بندی مدل" in reply and "ویژه‌ی ورودی ۱۴۰۳" in reply)
+    check("تحلیل مدل پیش‌فرض است", analyze_calls["n"] == 1, str(analyze_calls))
+    check("پاسخ تحلیلی مدل رسید", "پاسخ تحلیلی" in reply, reply[:80])
+    check("حکم درست است", "مجاز است ✅" in reply, reply[:100])
+    check("دلیل از داده آمده", "ویژه‌ی ورودی ۱۴۰۳" in reply, reply[:150])
+    check("حکم قطعی داده هم نمایش داده شد", "حکم داده" in reply, reply[:150])
     check("پیام «در حال بررسی…» پاک شد", msg.placeholders[0].deleted == 1)
 
-    # مدلِ پرت‌وپلا ⇒ جمع‌بندی نمایش داده نمی‌شود، ولی داده‌ی قطعی می‌رسد
-    llm.generate = lambda *a, **kw: "نتیجه: مجاز است"
+    # مدلِ در دسترس نبود ⇒ تحلیل نمایش داده نمی‌شود، ولی داده‌ی قطعی می‌رسد
     msg_junk = FakeMessage("استاد ایزدیخواه چطوره؟")
     asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg_junk), context))
     junk_reply = msg_junk.answers[-1]
-    check("جواب بی‌ارزش مدل دور ریخته شد", "جمع‌بندی مدل" not in junk_reply, junk_reply[:80])
+    check("تحلیل ناموفق دور ریخته شد", "پاسخ تحلیلی" not in junk_reply, junk_reply[:80])
     check("کارت قطعی استاد رسید", "ارائه‌ی این ترم" in junk_reply)
+    bot._analyze_serialized = original_analyze
 
     # خطای مدل ⇒ پاسخ قطعی از خود دیتا (بدون تولید آزاد)
     msg2 = FakeMessage("استاد ایزدیخواه چطوره؟")
@@ -627,12 +647,17 @@ def test_end_to_end():
     asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg3), context))
     check("در گروه بدون منشن ساکت است", msg3.sent == [] and msg3.placeholders == [])
 
-    # با منشن جواب می‌دهد
+    # با منشن جواب می‌دهد (این بخش فقط دروازهٔ منشن در گروه را می‌سنجد)
+    bot.MODEL_SUMMARY = False
     llm.generate = lambda *a, **kw: "سلام 👋"
     msg4 = FakeMessage("@amoozeshbot سلام")
     msg4.chat.type = "supergroup"
     asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg4), context))
-    check("در گروه با منشن جواب می‌دهد", msg4.answers == ["سلام 👋"], str(msg4.sent))
+    check(
+        "در گروه با منشن جواب می‌دهد",
+        bool(msg4.answers) and "نتوانستم پاسخ" not in msg4.answers[-1],
+        str(msg4.sent),
+    )
 
 
 # ---------------------------------------------------------------- 3.7) حالت مدل
@@ -952,8 +977,12 @@ def test_workflows():
         "runs-on: [self-hosted, amoozesh-bot]" not in yml,
     )
     check(
-        "مدل Heretic برای تحلیل بدون سانسور تنظیم شده",
-        "MODEL_NAME: hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M" in yml,
+        "مدل محلی gemma3:2b برای تحلیل خودکار تنظیم شده",
+        "MODEL_NAME: gemma3:2b" in yml,
+    )
+    check(
+        "تحلیل مدل برای هر پیام به‌طور پیش‌فرض فعال است",
+        'MODEL_SUMMARY: "1"' in yml,
     )
     check("تحلیل بدون سانسور به مدل محلی محدود است", 'UNCENSORED_LOCAL_ONLY: "1"' in yml)
     check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)

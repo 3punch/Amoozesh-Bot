@@ -352,5 +352,33 @@ class TestResilience(unittest.TestCase):
         self.assertFalse(cb.is_open)
 
 
+class TestAutoAnalysis(unittest.TestCase):
+    def test_retry_with_shorter_context_without_weakening_verification(self):
+        import deep
+        from retrieval import DataStore
+
+        store = DataStore(ROOT)
+        seen: list[int] = []
+
+        def fake_generate(provider, messages):
+            seen.append(len(messages[0]["content"]))
+            if len(seen) == 1:
+                return "نتیجه: ساعت ۱۲:۳۴ کلاس است و امتیاز ۱۹ از ۱۰ دارد"
+            return (
+                "نتیجه: بر اساس نظرات ثبت‌شده، تجربهٔ دانشجویان دربارهٔ این استاد "
+                "متفاوت است و جزئیات مستند در داده‌ی پایه آمده است."
+            )
+
+        original = deep._generate
+        deep._generate = fake_generate
+        try:
+            result = deep.analyze(store, "استاد غلامیان چطوره؟", provider="local")
+        finally:
+            deep._generate = original
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(result["ok"], result.get("reason"))
+        self.assertLess(seen[1], seen[0])
+
+
 if __name__ == "__main__":
     unittest.main()
