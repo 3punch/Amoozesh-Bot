@@ -978,7 +978,7 @@ def test_workflows():
     )
     check(
         "مدل محلی Qwen3-8B برای تحلیل خودکار تنظیم شده",
-        "MODEL_NAME: hf.co/Qwen/Qwen3-8B-GGUF:Q4_K_M" in yml,
+        "MODEL_NAME: qwen3:8b" in yml,
     )
     check(
         "تحلیل مدل برای هر پیام به‌طور پیش‌فرض فعال است",

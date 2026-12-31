@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 355          # سقف Actions برای هر job = ۳۶۰ دقیقه؛ ۵ دقیقه حاشیه
     env:
       # مدل محلی کوچک و قابل اعتماد (همان مدل بله)؛ هر پیام با این مدل + ادعاهای مستند تحلیل می‌شود.
-      MODEL_NAME: hf.co/Qwen/Qwen3-8B-GGUF:Q4_K_M
+      MODEL_NAME: qwen3:8b
       UNCENSORED_LOCAL_ONLY: "1"
       # --- تحلیل با مدل از طریق Dahl API (کلید در Secret مخزن: DAHL_API_KEY)
       # اگر Secret نباشد، API_KEY خالی می‌ماند و ربات مثل قبل محلی است.
@@ -96,7 +96,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.ollama/models
-          key: ollama-qwen3-8b-q4-${{ runner.os }}-v1
+          key: ollama-qwen3-8b-${{ runner.os }}-v1
 
       # تست‌ها مسیر اجرا را نمی‌بندند: ربات با پاسخ قطعی از داده همیشه بالا می‌آید.
       # شکست تست در Issue ثبت و با سبز شدن دوباره بسته می‌شود — سکوت هرگز رخ نمی‌دهد.
@@ -156,7 +156,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         env:
-          MODEL_NAME: hf.co/Qwen/Qwen3-8B-GGUF:Q4_K_M
+          MODEL_NAME: qwen3:8b
           MIN_MEMORY_GIB: "8"
           MIN_DISK_GIB: "8"
         run: bash scripts/ensure_ollama_model.sh
