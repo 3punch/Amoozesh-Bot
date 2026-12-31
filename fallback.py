@@ -1375,6 +1375,5 @@ def verify_model_text(text: str, context: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-
 # سازگاری با نسخه‌های قبلی
 professor_card = professor_answer
