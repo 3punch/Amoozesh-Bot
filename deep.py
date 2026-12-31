@@ -44,6 +44,14 @@ MAX_PROFESSORS = 3
 # چند جمله‌ی «شواهد کلیدی» برای هر استاد (خلاصه‌ی ماشینی، پیش از متن خام)
 MAX_EVIDENCE = 8
 EVIDENCE_CHARS = 260
+# سهم محافظت‌شده‌ی متن خام نظرها از بودجه‌ی DEEP_CONTEXT_CHARS. بدون این سهم،
+# بخش‌های ساختاریافته کل بودجه را می‌گرفتند و متن نظرها وسط جمله بریده می‌شد.
+RAW_COMMENT_MIN_SHARE = float(os.getenv("DEEP_RAW_COMMENT_SHARE", "0.4") or 0.4)
+# چند نظر بلند/پرجزئیات در هر حالت به‌طور تضمینی وارد زمینه شوند.
+GUARANTEED_DETAILED_COMMENTS = int(os.getenv("DEEP_DETAILED_COMMENTS", "3") or 3)
+# یادداشت شفاف درباره‌ی نظرهایی که در بودجه‌ی زمینه جا نشدند (بدون بریدن وسط جمله).
+NOTE_OMITTED_SAMPLE = "(برای بودجه‌ی زمینه، {omitted} نظر دیگر کامل نیامد.)"
+RAW_COMMENTS_TITLE = "متن کامل نظرات دانشجویان (بدون ویرایش)"
 # لایهٔ ادعاهای مستند (RAG): با جایگزینی knowledge_index.json بدون آموزش مجدد به‌روز می‌شود.
 CLAIM_RAG = os.getenv("CLAIM_RAG", "1") == "1"
 CLAIM_RAG_CHARS = int(os.getenv("CLAIM_RAG_CHARS", "1600"))
@@ -202,21 +210,128 @@ def _evidence(store, name: str) -> list[str]:
     return picked
 
 
+def _comment_candidates(professor) -> list[str]:
+    """ترتیب ورود نظرها به زمینه: پرجزئیات‌ترین‌ها اول، بعد نظرهای دارای ارزیابی.
+
+    حالت «تحلیل مدل» وعده می‌دهد متن واقعی نظرها را بدهد، نه بریده‌ی ۹۰۰
+    کاراکتری پاسخ سریع. اگر بودجه کم باشد و فقط ترتیب اولویت را دنبال کنیم،
+    ممکن است تجربه‌های بلند و پرجزئیات (که بیشترین اطلاعات را دارند) بیرون
+    بمانند؛ پس چند نظر بلند از ابتدا تضمین می‌شوند.
+    """
+    comments = [
+        comment
+        for comment in (prioritize_comments(professor.comments) or [professor.body])
+        if comment.strip()
+    ]
+    detailed = sorted(comments, key=len, reverse=True)[:GUARANTEED_DETAILED_COMMENTS]
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for comment in detailed + comments:
+        key = comment.strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(comment)
+    return ordered
+
+
+def _raw_comment_section(
+    comment_lists: list[tuple[str, list[str]]], budget: int
+) -> tuple[str, dict]:
+    """متن نظرها در حد بودجه: هر نظر کامل می‌آید یا اصلاً نمی‌آید.
+
+    بریدن وسط جمله (رفتار قبلی) بدترین حالت است: مدل نیمی از قضاوت دانشجو را
+    می‌خواند و ممکن است نتیجه‌ی برعکس بگیرد. این‌جا نظرها یکی‌یکی و کامل اضافه
+    می‌شوند و تعداد نظرهای جا نشده صریح اعلام می‌شود.
+    """
+    chosen: dict[str, list[str]] = {name: [] for name, _ in comment_lists}
+    total = sum(len(comments) for _, comments in comment_lists)
+    included = 0
+    used = 0
+    note_reserve = len(NOTE_OMITTED_SAMPLE) + 12  # جای «N نظر» و فاصله‌ها
+    depth = max((len(comments) for _, comments in comment_lists), default=0)
+    # نوبتی بین استادها می‌چرخیم تا بودجه‌ی کم فقط سهم استاد اول نشود.
+    for position in range(depth):
+        for name, comments in comment_lists:
+            if position >= len(comments):
+                continue
+            comment = comments[position]
+            cost = len(comment) + 3  # «- » و خط جدید
+            if not chosen[name]:
+                # سرصفحه‌ی «### نام» و جداکننده‌ی بین بلوک‌ها
+                cost += len(name) + 5 + (2 if included else 0)
+            if used + cost + note_reserve > budget:
+                continue  # این نظر بلند جا نشد؛ نظرهای کوتاه‌تر بعدی امتحان می‌شوند
+            chosen[name].append(comment)
+            used += cost
+            included += 1
+
+    blocks = [
+        f"### {name}\n" + "\n".join(f"- {comment}" for comment in comments)
+        for name, comments in chosen.items()
+        if comments
+    ]
+    text = "\n\n".join(blocks)
+    omitted = total - included
+    if omitted > 0:
+        text += "\n\n" + NOTE_OMITTED_SAMPLE.format(omitted=omitted)
+    return text, {"included": included, "total": total, "omitted": omitted}
+
+
+def _fit_sections(sections: list[tuple[int, int, str, str]], budget: int) -> tuple[list, int]:
+    """بخش‌های ساختاریافته را به ترتیب اولویت جا می‌دهد؛ هیچ بخشی نصفه نمی‌آید.
+
+    sections: (اولویت حذف، ترتیب نمایش، عنوان، متن) — اولویت کمتر یعنی مهم‌تر.
+    برگشت: بخش‌های انتخاب‌شده به ترتیب نمایش، و مجموع کاراکتر مصرف‌شده.
+    """
+    kept: list[tuple[int, int, str, str]] = []
+    used = 0
+    for priority, order, title, body in sorted(sections, key=lambda item: (item[0], item[1])):
+        body = body.strip()
+        if not body:
+            continue
+        # طول واقعی پس از رندر: «## » + عنوان + خط جدید + متن، و دو خط جداکننده.
+        cost = len(title) + len(body) + 5 + (2 if kept else 0)
+        if used + cost > budget:
+            if kept:
+                continue
+            # حتی اولین بخش جا نمی‌شود: به‌جای سرریز، همان بخش را با نشانه‌ی
+            # بریدگی کوتاه می‌کنیم (داده‌ی ساختاریافته، نه نقل‌قول دانشجو).
+            room = max(0, budget - (len(title) + 8))
+            if room <= 0:
+                return [], 0
+            body = body[:room].rstrip() + "…"
+            cost = len(title) + len(body) + 5
+        kept.append((priority, order, title, body))
+        used += cost
+    kept.sort(key=lambda item: item[1])
+    return kept, used
+
+
 def build_deep_context(store, query: str) -> tuple[str, dict]:
-    """زمینه‌ی کامل برای حالت مدل: متن همه‌ی نظرها + خلاصه‌ی عددی + جدول دروس."""
+    """زمینه‌ی حالت مدل: متن نظرها + خلاصه‌ی عددی + جدول دروس، با بودجه‌ی منصفانه.
+
+    بودجه‌ی کاراکتری به‌جای بریدن کورکورانه‌ی انتهای متن، این‌گونه تقسیم می‌شود:
+    اول سهم محافظت‌شده برای متن خام نظرها (هسته‌ی حالت «تحلیل مدل»)، بعد
+    بخش‌های ساختاریافته به ترتیب اهمیت، و در آخر فضای باقی‌مانده دوباره به
+    نظرهای بیشتر می‌رسد. هیچ نظر یا بخشی وسط جمله بریده نمی‌شود.
+    """
     named = _names_in_query(store, query)
-    sections: list[tuple[str, str]] = []
-    meta = {"professors": [], "courses": 0, "chars": 0}
+    total_budget = max(DEEP_CONTEXT_CHARS, 400)
+    sections: list[tuple[int, int, str, str]] = []
+    meta: dict = {"professors": [], "courses": 0, "chars": 0}
+    comment_lists: list[tuple[str, list[str]]] = []
 
     if named:
-        digests, bodies = [], []
+        digests = []
         for name in named:
-            digest, body = _professor_block(store, name)
+            digest, _body = _professor_block(store, name)
             if digest:
                 digests.append(digest)
-            if body:
-                bodies.append(f"### {name}\n{body}")
-        sections.append(("خلاصه‌ی عددی (این اعداد قابل استناد هستند)", "\n".join(digests)))
+            professor = next((p for p in store.professors if p.name == name), None)
+            if professor is not None:
+                comment_lists.append((name, _comment_candidates(professor)))
+        sections.append((0, 1, "خلاصه‌ی عددی (این اعداد قابل استناد هستند)", "\n".join(digests)))
 
         evidence_lines: list[str] = []
         for name in named:
@@ -226,6 +341,8 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
         if evidence_lines:
             sections.append(
                 (
+                    3,
+                    4,
                     "شواهد کلیدی (خلاصه‌ی ماشینی؛ برای قضاوت سریع از این شروع کن)",
                     "\n\n".join(evidence_lines),
                 )
@@ -241,7 +358,7 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
         rows = store.match_courses(store.keywords(query))
         lines = [store.format_course_row(row) for row in rows[:8]]
     if lines:
-        sections.append(("ارائه‌های این ترم (از جدول رسمی)", "\n".join(lines)))
+        sections.append((1, 5, "ارائه‌های این ترم (از جدول رسمی)", "\n".join(lines)))
         meta["courses"] = len(lines)
 
     info = store.eligibility_info(query)
@@ -249,6 +366,8 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
         verdict = "مجاز است" if info["allowed"] else "مجاز نیست"
         sections.append(
             (
+                2,
+                6,
                 "حکم قطعی مجاز بودن (از knowledge_base؛ این خط درست است)",
                 f"«{info['course']}» برای ورودی {info['year']}: {verdict} — {info['reason']}",
             )
@@ -261,13 +380,23 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
             digest, body = _professor_block(store, professor.name)
             if digest:
                 sections.append(
-                    (f"نزدیک‌ترین شناسنامه: {professor.name}", digest + "\n" + body[:1500])
+                    (
+                        0,
+                        1,
+                        f"نزدیک‌ترین شناسنامه: {professor.name}",
+                        digest + "\n" + body[:1500],
+                    )
                 )
 
     distilled_text = distilled.compact_block(named)
     if distilled_text:
-        sections.insert(
-            0, ("خلاصه‌ی تقطیرشده و قابل استناد (از تحلیل آفلاین نظرات)", distilled_text)
+        sections.append(
+            (
+                5,
+                0,
+                "خلاصه‌ی تقطیرشده و قابل استناد (از تحلیل آفلاین نظرات)",
+                distilled_text,
+            )
         )
 
     # ادعاهای مستند با منبع/تاریخ/اطمینان و تعارض‌های آشکار؛ جایگزین دانش ساکن نیست،
@@ -280,20 +409,55 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
                 query, named, max_chars=min(CLAIM_RAG_CHARS, max(600, DEEP_CONTEXT_CHARS // 4))
             )
             if claim_context:
-                sections.insert(
-                    1, ("ادعاهای مستند (منبع، تاریخ، اطمینان؛ تعارض‌ها دوطرفه)", claim_context)
+                sections.append(
+                    (
+                        4,
+                        2,
+                        "ادعاهای مستند (منبع، تاریخ، اطمینان؛ تعارض‌ها دوطرفه)",
+                        claim_context,
+                    )
                 )
             meta["claim_rag"] = claim_stats
         except ImportError:
             meta["claim_rag"] = {"claims": 0, "conflicts": 0, "sources": []}
 
-    # متن خام آخرین بخش است تا بریدن بودجه، حقایق ساختاریافته را حذف نکند.
-    if named and bodies:
-        sections.append(("متن کامل نظرات دانشجویان (بدون ویرایش)", "\n\n".join(bodies)))
+    # ۱) خلاصه‌ی عددی (اولویت صفر) همیشه اول بودجه می‌گیرد؛ با بودجه‌ی خیلی
+    #    کوچک، نظر خام نباید جای حقایق ساختاریافته را بگیرد.
+    protected = sum(
+        len(title) + len(body.strip()) + 5
+        for priority, _order, title, body in sections
+        if priority == 0 and body.strip()
+    )
+    raw_title_cost = len(RAW_COMMENTS_TITLE) + 4
+    comment_cap = max(0, total_budget - protected - raw_title_cost - 2)
+    longest_comment = max(
+        (len(comment) for _, comments in comment_lists for comment in comments), default=0
+    )
+    raw_budget = max(int(total_budget * RAW_COMMENT_MIN_SHARE), longest_comment + 3)
+    raw_budget = min(raw_budget, comment_cap)
+    raw_text, comment_stats = _raw_comment_section(comment_lists, raw_budget)
+    if raw_text:
+        raw_budget = len(raw_text)
 
-    context = "\n\n".join(f"## {title}\n{body}" for title, body in sections)
-    if len(context) > DEEP_CONTEXT_CHARS:
-        context = context[:DEEP_CONTEXT_CHARS].rstrip() + "\n… (ادامه‌ی متن بریده شد)"
+    # ۲) بخش‌های ساختاریافته از باقی بودجه (با احتساب عنوان و جداکننده‌ی نظرها).
+    raw_cost = raw_budget + raw_title_cost + 2 if raw_text else 0
+    kept, structured_used = _fit_sections(sections, total_budget - raw_cost)
+
+    # ۳) فضای بلااستفاده دوباره به نظرهای بیشتر می‌رسد.
+    remaining = total_budget - structured_used - raw_cost
+    if raw_text and remaining > 2 and comment_stats["omitted"]:
+        raw_text, comment_stats = _raw_comment_section(comment_lists, raw_budget + remaining)
+        if len(raw_text) < raw_budget:
+            raw_text, comment_stats = _raw_comment_section(comment_lists, raw_budget)
+
+    if raw_text:
+        kept.append((9, 9, RAW_COMMENTS_TITLE, raw_text))
+
+    context = "\n\n".join(f"## {title}\n{body}" for _, _, title, body in kept)
+    # سقف نهایی فقط نگهبان است؛ چیدمان بالا باید همیشه زیر بودجه بماند.
+    if len(context) > total_budget:
+        context = context[:total_budget].rstrip() + "\n… (ادامه‌ی متن بریده شد)"
+    meta["comments"] = comment_stats
     meta["chars"] = len(context)
     return context, meta
 
@@ -362,6 +526,17 @@ def verify_analysis_text(text: str, context: str) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------- اجرا
+
+
+def shorter_context(context: str, ratio: float = 0.5) -> str:
+    """نسخه‌ی کوتاه‌تر زمینه، بریده در مرز بخش‌ها نه وسط جمله‌ی نظرها.
+
+    تلاش دوم مدل کوچک با زمینه‌ی کوتاه‌تر انجام می‌شود؛ بریدن کاراکتری می‌توانست
+    نیمی از قضاوت یک دانشجو را به مدل بدهد و همان مشکل «متن نصفه» را برگرداند.
+    """
+    limit = max(1, int(len(context) * ratio))
+    cut = context.rfind("\n\n", 0, limit)
+    return context[: cut if cut > limit // 2 else limit].rstrip()
 
 
 def _local_ready() -> bool:
@@ -456,7 +631,7 @@ def analyze(store, query: str, provider: str = "local") -> dict:
         # مدل کوچک گاهی در زمینهٔ بلند گم می‌شود؛ بدون تضعیف اعتبارسنجی،
         # یک بار با زمینهٔ کوتاه‌تر (حقایق ساختاریافته و ادعاهای مستند حفظ می‌شوند) تلاش می‌کنیم.
         try:
-            short = context[: len(context) // 2].rstrip()
+            short = shorter_context(context)
             raw2 = _generate(provider, build_analysis_messages(query, short))
             text2 = fallback.sanitize_model_text(raw2, allow_verdict=True, limit=2500)
             ok2, why2 = verify_analysis_text(text2, short)

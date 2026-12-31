@@ -966,14 +966,51 @@ async def on_startup(app) -> None:
 POLL_RETRY_DELAYS = (5, 15, 30, 60, 120, 300)
 
 
-def _run_polling_with_retries(app, attempts: int = 0) -> None:
+def build_application():
+    """یک Application تازه با همه‌ی هندلرها می‌سازد.
+
+    هر تلاش polling باید نمونه‌ی تازه بگیرد: `run_polling()` در پایان کار
+    event loop را می‌بندد و استفاده‌ی دوباره از همان نمونه بلافاصله با
+    «RuntimeError: Event loop is closed» شکست می‌خورد. پیش‌تر همین اتفاق
+    باعث می‌شد پس از یک قطعی شبکه، retryها تا آخر عمر job هیچ‌وقت وصل نشوند.
+    """
+    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(on_startup).build()
+    app.add_handler(CommandHandler(["start", "help"], start_command))
+    app.add_handler(CommandHandler("deep", deep_command))
+    app.add_handler(CommandHandler("api", api_command))
+    app.add_handler(CallbackQueryHandler(deep_callback, pattern=r"^deep:"))
+    app.add_handler(CallbackQueryHandler(api_callback, pattern=r"^api:"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_error_handler(on_error)
+    return app
+
+
+def _run_polling_with_retries(app_or_factory, attempts: int = 0) -> None:
     """polling با retry پس از خطای شبکه/تلگرام؛ بی‌نهایت تا قطع دستی.
 
-    `attempts=0` یعنی تا وقتی کاربر خودش متوقفش نکند.
+    `attempts=0` یعنی تا وقتی کاربر خودش متوقفش نکند. ورودی می‌تواند یک
+    Application آماده یا یک سازنده (factory) باشد؛ در حالت دوم هر تلاش نمونه‌ی
+    تازه می‌گیرد تا retry واقعاً بتواند وصل شود.
     """
+    if callable(app_or_factory) and not hasattr(app_or_factory, "run_polling"):
+
+        def factory():
+            return app_or_factory()
+
+    else:
+
+        def factory():
+            return app_or_factory
+
     attempts_done = 0
     while attempts == 0 or attempts_done < attempts:
         attempts_done += 1
+        app = factory()
+        # run_polling در پایان، event loop را می‌بندد ولی asyncio policy همان
+        # loop بسته را نگه می‌دارد؛ بدون نصب loop تازه، هر تلاش بعدی بلافاصله
+        # «RuntimeError: Event loop is closed» می‌دهد و retry هیچ‌وقت وصل نمی‌شود.
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
         try:
             # پیام‌های زمان خاموشی دور ریخته نمی‌شوند (پیش‌فرض DROP_PENDING خاموش).
             app.run_polling(drop_pending_updates=DROP_PENDING)
@@ -989,6 +1026,9 @@ def _run_polling_with_retries(app, attempts: int = 0) -> None:
                 delay = POLL_RETRY_DELAYS[min(attempts_done - 1, len(POLL_RETRY_DELAYS) - 1)]
             log.exception("polling با خطا قطع شد؛ %s ثانیه دیگر دوباره تلاش می‌کند.", delay)
             time.sleep(delay)
+        finally:
+            if not loop.is_closed():
+                loop.close()
 
 
 def main() -> None:
@@ -1009,15 +1049,6 @@ def main() -> None:
             if not status.ok:
                 log.warning("بررسی سلامت با هشدار مواجه شد: %s", status.checks)
 
-            app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(on_startup).build()
-            app.add_handler(CommandHandler(["start", "help"], start_command))
-            app.add_handler(CommandHandler("deep", deep_command))
-            app.add_handler(CommandHandler("api", api_command))
-            app.add_handler(CallbackQueryHandler(deep_callback, pattern=r"^deep:"))
-            app.add_handler(CallbackQueryHandler(api_callback, pattern=r"^api:"))
-            app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-            app.add_error_handler(on_error)
-
             # آمادگی مدل محلی تا اجرای on_startup معلوم نیست؛ آن وضعیت همان‌جا لاگ می‌شود.
             log.info(
                 "🚀 ربات فعال شد | پاسخ سریع: همیشه | API «%s»: %s",
@@ -1033,7 +1064,7 @@ def main() -> None:
                 else "فایل محلی",
             )
             # راه‌اندازی اجباری با تلاش دوباره: خطای لحظه‌ای شبکه نباید ربات را برای ساعت‌ها بخوابد.
-            _run_polling_with_retries(app)
+            _run_polling_with_retries(build_application)
     except resilience.AlreadyRunning:
         log.warning("نمونهٔ دیگری از ربات قفل تک‌نمونه‌ای را در اختیار دارد؛ خروج تمیز.")
 

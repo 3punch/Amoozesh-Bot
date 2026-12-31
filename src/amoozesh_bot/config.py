@@ -8,6 +8,10 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing_extensions import Self
 
+# همان مدل پیش‌فرضِ llm.py و .env.example؛ یک مقدار واحد تا سه جای مختلف
+# پیش‌فرض متناقض نداشته باشند.
+DEFAULT_MODEL_NAME = "hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M"
+
 
 class TelegramSettings(BaseModel):
     token: str = Field(..., min_length=1, description="توکن ربات تلگرام")
@@ -28,7 +32,7 @@ class LLMProviderSettings(BaseModel):
 
     model_config = ConfigDict(protected_namespaces=())
 
-    model_name: str = Field(default="qwen2.5:7b", min_length=1)
+    model_name: str = Field(default=DEFAULT_MODEL_NAME, min_length=1)
     ollama_host: str = Field(default="http://127.0.0.1:11434", min_length=1)
     num_ctx: int = Field(default=8192, gt=0)
     max_tokens: int = Field(default=320, gt=0, le=4096)
@@ -117,7 +121,7 @@ def load_settings() -> BotSettings:
             max_message_len=int(os.getenv("MAX_MESSAGE_LEN", "4000")),
         ),
         llm=LLMProviderSettings(
-            model_name=os.getenv("MODEL_NAME", "inkling-2-mini"),
+            model_name=os.getenv("MODEL_NAME", DEFAULT_MODEL_NAME),
             ollama_host=os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"),
             num_ctx=int(os.getenv("NUM_CTX", "8192")),
             max_tokens=int(os.getenv("MAX_TOKENS", "320")),

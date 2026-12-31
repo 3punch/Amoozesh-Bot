@@ -352,6 +352,102 @@ class TestResilience(unittest.TestCase):
         self.assertFalse(cb.is_open)
 
 
+class TestDeepContextBudget(unittest.TestCase):
+    """بودجه‌ی زمینه‌ی حالت مدل: بدون بریدن وسط جمله‌ی نظرها.
+
+    اجرای واقعی Actions با DEEP_CONTEXT_CHARS=7000 کار می‌کند؛ همان مقدار این‌جا
+    هم آزمایش می‌شود تا رگرسیون «بریده‌شدن متن کامل نظرها» دوباره پیش نیاید.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from retrieval import DataStore
+
+        cls.store = DataStore(str(ROOT))
+
+    def _build(self, budget: int, query: str = "غلامیان یا تهرانیان؟"):
+        import deep
+
+        original = deep.DEEP_CONTEXT_CHARS
+        try:
+            deep.DEEP_CONTEXT_CHARS = budget
+            return deep.build_deep_context(self.store, query)
+        finally:
+            deep.DEEP_CONTEXT_CHARS = original
+
+    def test_stays_within_budget_and_never_cuts_a_comment(self):
+        for budget in (1500, 4000, 7000, 14000):
+            with self.subTest(budget=budget):
+                context, meta = self._build(budget)
+                self.assertLessEqual(len(context), budget)
+                self.assertNotIn("ادامه‌ی متن بریده شد", context)
+                stats = meta["comments"]
+                self.assertEqual(stats["included"] + stats["omitted"], stats["total"])
+
+    def test_includes_full_detailed_comment_with_production_budget(self):
+        context, meta = self._build(7000)
+        gholamian = next(x for x in self.store.professors if "غلامیان" in x.norm_name)
+        longest = max(gholamian.comments, key=len)
+        self.assertGreater(len(longest), 800)
+        self.assertIn(longest, context)
+        self.assertGreaterEqual(meta["comments"]["included"], 1)
+
+    def test_shorter_context_cuts_on_section_boundary(self):
+        """زمینه‌ی کوتاه‌شده‌ی تلاش دوم هم نباید وسط جمله‌ی نظرها را ببرد."""
+        import deep
+
+        context = "## الف\n" + ("الف " * 60) + "\n\n## ب\n" + ("ب " * 200)
+        short = deep.shorter_context(context, 0.5)
+        self.assertLess(len(short), len(context))
+        self.assertLessEqual(len(short), len(context) // 2)
+        # ادامه‌ی متن از سر یک بخش کامل شروع می‌شود، نه وسط جمله
+        self.assertTrue(context[len(short) :].lstrip().startswith("## "))
+
+    def test_keeps_structured_facts_in_tiny_budget(self):
+        context, meta = self._build(600)
+        self.assertLessEqual(len(context), 600)
+        self.assertIn("نظر مثبت:", context)
+        self.assertEqual(meta["comments"]["included"], 0)
+
+
+class TestPollingRetryRebuildsApplication(unittest.TestCase):
+    """پس از هر قطعی polling باید Application تازه ساخته شود.
+
+    `run_polling()` در پایان کار event loop را می‌بندد؛ استفاده‌ی دوباره از همان
+    نمونه با «Event loop is closed» شکست می‌خورد و retry عملاً بی‌اثر می‌شد.
+    """
+
+    def test_each_attempt_gets_a_fresh_application(self):
+        import EntekhabVahedBot as bot
+
+        attempts = []
+
+        class App:
+            def __init__(self, index: int):
+                self.index = index
+                self.used = False
+
+            def run_polling(self, **kwargs):
+                if self.used:  # همان خطای واقعی PTB روی نمونه‌ی تکراری
+                    raise RuntimeError("Event loop is closed")
+                self.used = True
+                attempts.append(self.index)
+                if self.index < 3:
+                    raise RuntimeError("network down")
+                return None
+
+        sleeps = []
+        original_sleep = bot.time.sleep
+        bot.time.sleep = lambda seconds: sleeps.append(seconds)
+        try:
+            bot._run_polling_with_retries(lambda: App(len(attempts) + 1), attempts=5)
+        finally:
+            bot.time.sleep = original_sleep
+
+        self.assertEqual(attempts, [1, 2, 3])
+        self.assertEqual(len(sleeps), 2)
+
+
 class TestAutoAnalysis(unittest.TestCase):
     def test_retry_with_shorter_context_without_weakening_verification(self):
         import deep
