@@ -1,15 +1,16 @@
 """
-ربات دستیار انتخاب واحد — دو حالت پاسخ.
+ربات دستیار انتخاب واحد — یک مسیر پاسخ، از مدل محلی.
 
-۱) حالت سریع (پیش‌فرض): پاسخ از داده ساخته می‌شود، زیر یک ثانیه. مدل صدا زده نمی‌شود.
-۲) حالت تحلیل بدون سانسور: کاربر با دکمه‌ی زیر پاسخ سریع (یا با /deep) از مدل
-   محلی Heretic می‌خواهد متن کامل نظرها را بخواند و خودش تحلیل کند.
+هر پرسش با مدل محلی (Ollama، پیش‌فرض gemma3:4b) روی داده‌های مستند پروژه تحلیل
+می‌شود و فقط همین تحلیل به کاربر می‌رسد. پاسخ آماده‌ی داده‌محور (quick answer)
+دیگر به کاربر فرستاده نمی‌شود؛ داده‌ها فقط زمینه و مبنای اعتبارسنجی مدل‌اند.
+اگر مدل در دسترس نباشد، کاربر پیام صادقانه می‌گیرد، نه فهرست داده.
 
-هیچ API key ای لازم نیست؛ مدل با Ollama روی همان ماشین اجرا می‌شود.
+هیچ API key ای لازم نیست. مسیر ابری اختیاری و جداست (دکمه‌ی «⚡ تحلیل با API»).
 
 اجرا:
-    ollama serve                     # فقط برای حالت مدل
-    ollama pull hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M
+    ollama serve
+    ollama pull gemma3:4b
     TELEGRAM_BOT_TOKEN=... python EntekhabVahedBot.py
 """
 
@@ -30,15 +31,15 @@ import llm
 import memes
 import quota
 import reactions
-from prompts import FALLBACK_MESSAGE, GREETING
-from retrieval import DataStore
-from telegram import (
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    KeyboardButton,
-    ReplyKeyboardMarkup,
-    Update,
+from prompts import (
+    FALLBACK_MESSAGE,
+    GREETING,
+    MODEL_UNAVAILABLE_MESSAGE,
+    NO_DATA_MESSAGE,
+    REJECTED_MESSAGE,
 )
+from retrieval import DataStore
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
@@ -60,14 +61,6 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 MAX_MESSAGE_LEN = 4000
 # چند دقیقه ربات بماند؛ صفر = اجرا تا وقتی متوقف شود (مفید برای اجرای دستی/محلی)
 RUN_DURATION_MINUTES = float(os.getenv("RUN_DURATION_MINUTES", "0") or 0)
-# آیا جمع‌بندی زبانی مدل خودکار به همه‌ی پاسخ‌ها ضمیمه شود؟
-# "0" (پیش‌فرض) = پاسخ فوری از داده‌های قطعی، بدون صدا زدن مدل و بدون Ollama.
-# "1" = یک جمع‌بندی کوتاه مدل هم اضافه می‌شود (روی CPU کند است).
-MODEL_SUMMARY = os.getenv("MODEL_SUMMARY", "0") == "1"
-# حالت «تحلیل با مدل» به‌صورت انتخابی: دکمه‌ی زیر پاسخ یا دستور /deep
-DEEP_ENABLED = os.getenv("DEEP_MODE", "1") == "1"
-# آیا مدل واقعاً در دسترس است؟ (در on_startup بررسی می‌شود)
-MODEL_READY = False
 # پیام‌هایی که در زمان خاموشی ربات در صف تلگرام مانده‌اند دور ریخته نمی‌شوند
 # (drop_pending_updates=False)؛ ربات تازه‌بالاآمده آن‌ها را می‌گیرد و پاسخ می‌دهد.
 # فقط پیام خیلی قدیمی (که کاربر دیگر منتظر پاسخش نیست) با متن جایگزین جواب می‌گیرد.
@@ -81,11 +74,6 @@ REPLACEMENT_AFTER_SECONDS = int(os.getenv("REPLACEMENT_AFTER_SECONDS", "600") or
 PENDING_BASELINE: int | None = None  # آخرین update_id دیده‌شده پیش از شروع polling
 BASELINE_PENDING_THRESHOLD = int(os.getenv("BASELINE_PENDING_THRESHOLD", "20") or 20)
 
-DEEP_BUTTON = "🔓 تحلیل بدون سانسور"
-UNCENSORED_MENU_BUTTON = "🔓 تحلیل بدون سانسور"
-UNCENSORED_CANCEL_BUTTON = "✖️ لغو"
-UNCENSORED_WAIT_KEY = "uncensored_question_started_at"
-UNCENSORED_WAIT_TTL = 10 * 60
 API_BUTTON = "⚡ تحلیل با API"
 PENDING_TTL = 30 * 60  # دکمه‌ی هر پاسخ نیم ساعت معتبر است
 PENDING_MAX = 400  # سقف دکمه‌های فعال (جلوگیری از رشد حافظه)
@@ -322,16 +310,6 @@ async def on_error(update, context: ContextTypes.DEFAULT_TYPE) -> None:
         log.exception("ارسال پاسخ جایگزین هنگام خطا هم ناموفق بود.")
 
 
-def _looks_useful(text: str) -> bool:
-    """جمع‌بندی مدل ارزش نمایش دارد؟ (خالی، خیلی کوتاه یا فقط تکرار سوال نه)"""
-    clean = text.strip()
-    if len(clean) < 25:
-        return False
-    if "در اطلاعات موجود نیست" in clean and len(clean) < 70:
-        return False
-    return True
-
-
 def is_addressed_to_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """در گروه فقط وقتی جواب می‌دهیم که ریپلای به ربات یا منشن باشد."""
     msg = update.message
@@ -347,16 +325,7 @@ def is_addressed_to_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> b
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message and await _maybe_replacement(update, context):
         return
-    text = GREETING
-    keyboard = quick_action_keyboard(getattr(update.message.chat, "type", None))
-    if keyboard:
-        text += "\n\n🔓 از دکمه‌ی پایین چت هم می‌تونی هر سؤال تازه‌ای را مستقیم برای تحلیل بفرستی."
-    await _reply_safely(update.message, text, reply_markup=keyboard)
-
-
-def can_offer_deep() -> bool:
-    """دکمه‌ی تحلیل مدل فقط وقتی معنا دارد که مدل واقعاً در دسترس باشد."""
-    return DEEP_ENABLED and MODEL_READY and not MODEL_SUMMARY
+    await _reply_safely(update.message, GREETING)
 
 
 def can_offer_api() -> bool:
@@ -364,164 +333,83 @@ def can_offer_api() -> bool:
     return api_llm.enabled()
 
 
-def quick_action_keyboard(chat_type: str | None = None) -> ReplyKeyboardMarkup | None:
-    """منوی ثابت پایین گفت‌وگوی خصوصی؛ فقط وقتی مدل واقعاً آماده است."""
-    if (chat_type is not None and chat_type != "private") or not can_offer_deep():
-        return None
-    return ReplyKeyboardMarkup(
-        [[KeyboardButton(UNCENSORED_MENU_BUTTON)], [KeyboardButton(UNCENSORED_CANCEL_BUTTON)]],
-        resize_keyboard=True,
-        is_persistent=True,
-        input_field_placeholder="سؤال استاد یا درس را بنویس…",
+def quota_line(user_id) -> str:
+    """«⚡ ۱ از ۱» برای فوتر پاسخ ابری."""
+    return (
+        f"⚡ {fallback._fa(QUOTA.remaining(user_id, 'api'))} از {fallback._fa(QUOTA.limit('api'))}"
     )
 
 
-def quota_line(user_id) -> str:
-    """«🧠 ۳ از ۳ · ⚡ ۱ از ۱» برای فوتر پاسخ (فقط حالت‌های در دسترس)."""
-    parts = [
-        f"🧠 {fallback._fa(QUOTA.remaining(user_id, 'deep'))}"
-        f" از {fallback._fa(QUOTA.limit('deep'))}"
-    ]
-    if can_offer_api() or QUOTA.remaining(user_id, "api") < QUOTA.limit("api"):
-        parts.append(
-            f"⚡ {fallback._fa(QUOTA.remaining(user_id, 'api'))}"
-            f" از {fallback._fa(QUOTA.limit('api'))}"
-        )
-    return " · ".join(parts)
+def quota_exhausted_text(user_id) -> str:
+    """پیام روشن وقتی سهمیه‌ی امروز تحلیل ابری تمام شده است."""
+    limit = QUOTA.limit("api")
+    return "\n".join(
+        [
+            f"⏳ سهمیه‌ی امروزت برای «{quota.KIND_LABEL['api']}» تمام شده است "
+            f"({fallback._fa(limit)} از {fallback._fa(limit)}).",
+            f"این سهمیه {quota.reset_text()} باز می‌شود.",
+            "تحلیل محلی سهمیه ندارد؛ همین پرسش را بدون دکمه بفرست تا با مدل محلی جواب بگیری.",
+        ]
+    )
 
 
-def quota_exhausted_text(user_id, kind: str) -> str:
-    """پیام روشن وقتی سهمیه‌ی امروز تمام شده است."""
-    label = quota.KIND_LABEL.get(kind, kind)
-    limit = QUOTA.limit(kind)
-    lines = [
-        f"⏳ سهمیه‌ی امروزت برای «{label}» تمام شده است "
-        f"({fallback._fa(limit)} از {fallback._fa(limit)}).",
-        f"این سهمیه {quota.reset_text()} باز می‌شود.",
-    ]
-    other = "api" if kind == "deep" else "deep"
-    # در حالت کاملاً محلی نباید کاربر را به API ناموجود ارجاع بدهیم.
-    if other == "api" and not can_offer_api():
-        return "\n".join(lines)
-    left = QUOTA.remaining(user_id, other)
-    if left > 0:
-        lines.append(
-            f"ولی «{quota.KIND_LABEL[other]}» هنوز {fallback._fa(left)} بار مانده؛ "
-            "از همان دکمه استفاده کن."
-        )
-    return "\n".join(lines)
-
-
-def deep_keyboard(query: str, user_id: int | None = None) -> InlineKeyboardMarkup | None:
-    """دکمه‌های تحلیل بدون سانسورِ محلی (۳ بار) و API ابریِ جدا (۱ بار)."""
-    if not query.strip():
+def api_keyboard(query: str, user_id: int | None = None) -> InlineKeyboardMarkup | None:
+    """دکمه‌ی تحلیل ابری (۱ بار در روز برای هر کاربر)."""
+    if not query.strip() or not can_offer_api():
         return None
-    rows: list[list[InlineKeyboardButton]] = []
-
-    if can_offer_deep():
-        token = remember_query(query, user_id)
-        left = QUOTA.remaining(user_id, "deep")
-        label = f"{DEEP_BUTTON} · {fallback._fa(left)} از {fallback._fa(QUOTA.limit('deep'))} امروز"
-        rows.append([InlineKeyboardButton(label, callback_data=f"deep:{token}")])
-
-    if can_offer_api():
-        token = remember_query(query, user_id)
-        left = QUOTA.remaining(user_id, "api")
-        label = f"{API_BUTTON} · {fallback._fa(left)} از {fallback._fa(QUOTA.limit('api'))} امروز"
-        rows.append([InlineKeyboardButton(label, callback_data=f"api:{token}")])
-
-    return InlineKeyboardMarkup(rows) if rows else None
+    token = remember_query(query, user_id)
+    left = QUOTA.remaining(user_id, "api")
+    label = f"{API_BUTTON} · {fallback._fa(left)} از {fallback._fa(QUOTA.limit('api'))} امروز"
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"api:{token}")]])
 
 
-def base_summary(store, query: str) -> str:
-    """یک خط داده‌ی پایه که تحلیل مدل روی آن سوار است (برای شفافیت)."""
-    parts: list[str] = []
-    for name in deep._names_in_query(store, query):
-        profile = fallback.professor_profile(store, name) or {}
-        parts.append(
-            f"{name}: {fallback._fa(profile.get('positive', 0))} مثبت / "
-            f"{fallback._fa(profile.get('negative', 0))} منفی از "
-            f"{fallback._fa(profile.get('comments', 0))} پیام"
-        )
-    if not parts:
-        facts = fallback.answer(store, query)
-        if facts:
-            first = facts.strip().splitlines()[0]
-            parts.append(first.lstrip("🎯 ").strip())
-    return " · ".join(parts)
+def compose_answer(result: dict) -> str:
+    """پیام کاربر از نتیجه‌ی تحلیل مدل محلی.
+
+    پاسخ داده‌محور (quick answer) عمداً اینجا وجود ندارد: اگر مدل جواب نداد،
+    کاربر دلیلش را می‌شنود، نه فهرست داده را.
+    """
+    text = (result.get("text") or "").strip()
+    if result.get("ok") and text:
+        model = result.get("model") or llm.MODEL_NAME
+        return f"🤖 تحلیل مدل محلی ({model})\n\n{text}"
+
+    if result.get("no_data"):
+        return NO_DATA_MESSAGE
+    if result.get("model_failed"):
+        return MODEL_UNAVAILABLE_MESSAGE
+    return REJECTED_MESSAGE
 
 
-def data_verdict(facts: str) -> str:
-    """خط «🎯 نتیجه/حکم» پاسخ قطعی، برای نمایش کنار تحلیل مدل."""
-    for line in (facts or "").splitlines():
-        if line.startswith("🎯"):
-            return line.strip().lstrip("🎯").strip()
-    return ""
-
-
-def compose_auto_text(store, query: str, result: dict) -> str:
-    """پاسخ پیش‌فرض مبتنی بر مدل + ادعاهای مستند؛ رد شدن ⇒ رشتهٔ خالی (پشتیبان قطعی)."""
-    if not result.get("ok") or not (result.get("text") or "").strip():
-        log.warning("تحلیل خودکار مدل رد شد: %s", result.get("reason"))
-        return ""
-    facts = fallback.answer(store, query) or ""
-    summary = base_summary(store, query)
-    lines = ["🤖 پاسخ تحلیلی (مدل محلی + نظرات مستند):", "", result["text"].strip()]
-    if summary:
-        lines.extend(["", f"📊 داده‌ی پایه: {summary}"])
-    verdict = data_verdict(facts)
-    if verdict:
-        # حکم محاسبه‌شده از جدول/قوانین هرگز جایگزین قضاوت مدل نمی‌شود، بلکه مکمل آن است
-        lines.append(f"🎯 حکم داده (بدون مدل): {verdict}")
-    return "\n".join(lines)
-
-
-def compose_deep_text(store, query: str, result: dict, user_id=None) -> str:
-    """متن نهایی پیام حالت مدل: تحلیل مدل یا شفاف‌سازی شکست + پاسخ قطعی."""
-    facts = fallback.answer(store, query) or ""
-    summary = base_summary(store, query)
-    provider = result.get("provider", "local")
-    kind = "api" if provider == "api" else "deep"
-    icon = "⚡ تحلیل با API" if provider == "api" else "🔓 تحلیل بدون سانسور"
-
-    if result.get("ok"):
-        lines = [f"{icon} ({result.get('model', deep.provider_label(provider))})", ""]
-        lines.append(result["text"].strip())
-        if summary:
-            lines.append("")
-            lines.append(f"📊 داده‌ی پایه: {summary}")
-        verdict = data_verdict(facts)
-        if verdict:
-            # مدل ممکن است اشتباه قضاوت کند؛ حکم محاسبه‌شده از داده همیشه دیده شود
-            lines.append(f"🎯 حکم داده (بدون مدل): {verdict}")
+def compose_api_text(result: dict, user_id=None) -> str:
+    """متن پیام تحلیل ابری: تحلیل API یا شفاف‌سازی شکست (بدون پاسخ داده‌محور)."""
+    text = (result.get("text") or "").strip()
+    if result.get("ok") and text:
+        lines = [f"{API_BUTTON} ({result.get('model') or api_llm.model_label()})", "", text]
         if user_id is not None:
-            lines.append("")
-            lines.append(f"🎟 سهمیه‌ی امروز: {quota_line(user_id)}")
+            lines.extend(["", f"🎟 سهمیه‌ی امروز: {quota_line(user_id)}"])
         return "\n".join(lines)
 
-    # شکست: صادقانه بگو چرا، و همان پاسخ معتبر داده را نگه دار.
-    # فقط «مدل در دسترس نبود» خطای زیرساخت است و سهمیه برمی‌گردد؛ تحلیلی که
-    # مدل واقعاً ساخته ولی اعتبارسنجی ردش کرده سهمیه را مصرف می‌کند. پیام
-    # باید همین را بگوید، نه اینکه همیشه ادعای برگشت سهمیه کند.
+    # شکست: صادقانه بگو چرا. فقط «مدل/سرویس در دسترس نبود» خطای زیرساخت است و
+    # سهمیه برمی‌گردد؛ تحلیلی که مدل ساخته ولی اعتبارسنجی ردش کرده سهمیه را
+    # مصرف می‌کند. پیام باید همین را بگوید، نه اینکه همیشه ادعای برگشت کند.
     reason = (result.get("reason") or "دلیل نامشخص").strip().rstrip(".").strip()
-    if result.get("model_failed"):
-        head = f"⚠️ مدل در دسترس نبود ({reason})."
-        if user_id is not None:
-            QUOTA.refund(user_id, kind)
-            log.info("سهمیه‌ی %s برای کاربر %s برگشت داده شد (مدل در دسترس نبود).", kind, user_id)
+    if result.get("no_data"):
+        head = "⚠️ برای این پرسش داده‌ای در آرشیو نیست و درخواست به API فرستاده نشد."
+        refunded = True
+    elif result.get("model_failed"):
+        head = f"⚠️ سرویس API در دسترس نبود ({reason})."
         refunded = True
     else:
-        if result.get("text"):
-            head = f"⚠️ تحلیل مدل با داده هم‌خوان نبود و نمایش داده نشد ({reason})."
-        else:
-            head = f"⚠️ مدل تحلیل قابل استنادی نداد ({reason})."
+        head = f"⚠️ تحلیل API با داده هم‌خوان نبود و نمایش داده نشد ({reason})."
         refunded = False
-    if user_id is not None:
-        note = "سهمیه‌ی این درخواست برگشت داده شد" if refunded else "این درخواست از سهمیه کم شد"
-        head = f"{head}\n🎟 سهمیه‌ی امروز: {quota_line(user_id)} ({note})"
-    if facts:
-        return f"{head}\nهمان پاسخ داده معتبر است:\n\n{facts}"
-    return head
+    if user_id is None:
+        return head
+    if refunded:
+        QUOTA.refund(user_id, "api")
+        log.info("سهمیه‌ی API برای کاربر %s برگشت داده شد.", user_id)
+    note = "این درخواست از سهمیه کم نشد" if refunded else "این درخواست از سهمیه کم شد"
+    return f"{head}\n🎟 سهمیه‌ی امروز: {quota_line(user_id)} ({note})"
 
 
 # Ollama روی رانر فقط یک درخواست را هم‌زمان پردازش می‌کند؛ اگر دو نفر دکمه را
@@ -548,35 +436,85 @@ def _analyze_serialized(store, query: str, provider: str) -> dict:
             ACTIVE_ANALYSES -= 1
 
 
-async def run_deep(store, query: str, provider: str = "local", user_id=None) -> str:
-    """اجرای تحلیل مدل (در thread جدا و یکی‌یکی، چون چند دقیقه طول می‌کشد).
-
-    سهمیه پیش از اجرا کم می‌شود و اگر خطا از سمت زیرساخت بود برمی‌گردد؛
-    تحلیلِ ردشده به‌خاطر اعتبارسنجی، سهمیه را مصرف می‌کند (مدل واقعاً اجرا شده).
-    """
-    kind = "api" if provider == "api" else "deep"
-    if user_id is not None and not QUOTA.consume(user_id, kind):
-        return quota_exhausted_text(user_id, kind)
-
+async def _analyze_local(store, question: str) -> dict:
+    """تحلیل با مدل محلی، در thread جدا (چون تا یک دقیقه طول می‌کشد)."""
     try:
-        result = await asyncio.to_thread(_analyze_serialized, store, query, provider)
+        return await asyncio.to_thread(_analyze_serialized, store, question, "local")
+    except Exception:
+        log.exception("تحلیل مدل محلی با خطای پیش‌بینی‌نشده متوقف شد.")
+        return {"ok": False, "text": "", "model_failed": True, "reason": "خطای پیش‌بینی‌نشده"}
+
+
+async def _try_reply(message, text: str):
+    """پیام موقت (مثل «در حال بررسی…»)؛ خطای تلگرام فقط لاگ می‌شود."""
+    try:
+        return await message.reply_text(text)
+    except (BadRequest, TelegramError) as exc:
+        log.warning("ارسال پیام موقت ناموفق: %s", exc)
+        return None
+
+
+async def _replace_or_send(message, placeholder, text: str, reply_markup=None) -> None:
+    """پیام موقت را پاک می‌کند و پاسخ نهایی را می‌فرستد."""
+    if placeholder is not None:
+        try:
+            await placeholder.delete()
+        except TelegramError:
+            pass
+    await _reply_safely(message, text, reply_markup=reply_markup)
+
+
+PROGRESS_TEXT = {
+    "local": (
+        "🧠 در حال تحلیل با مدل محلی «{model}»…\n"
+        "روی پردازنده ممکن است تا یک دقیقه طول بکشد؛ لازم نیست کاری کنی."
+    ),
+    "api": ("⚡ در حال تحلیل با API «{model}»…\nمعمولاً کمتر از ۳۰ ثانیه طول می‌کشد."),
+}
+
+
+async def answer_locally(message, question: str) -> str:
+    """پاسخ مدل محلی برای یک پرسش (`/deep` هم از همین مسیر می‌آید).
+
+    پیش از تحلیل یک پیام «در حال تحلیل» می‌فرستد تا کاربر منتظر نماند؛ در
+    پایان همان پیام پاک و پاسخ مدل ارسال می‌شود.
+    """
+    placeholder = await _try_reply(message, PROGRESS_TEXT["local"].format(model=llm.MODEL_NAME))
+    result = await _analyze_local(STORE, question)
+    log.info(
+        "پاسخ مدل محلی: ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر",
+        result.get("ok"),
+        result.get("reason"),
+        result.get("elapsed", 0),
+        (result.get("meta") or {}).get("chars"),
+    )
+    answer = compose_answer(result)
+    await _replace_or_send(message, placeholder, answer)
+    return answer
+
+
+async def run_api_analysis(store, query: str, user_id=None) -> str:
+    """تحلیل ابری سهمیه‌دار؛ خطای زیرساخت سهمیه را برمی‌گرداند."""
+    if user_id is not None and not QUOTA.consume(user_id, "api"):
+        return quota_exhausted_text(user_id)
+    try:
+        result = await asyncio.to_thread(_analyze_serialized, store, query, "api")
     except Exception:
         if user_id is not None:
-            QUOTA.refund(user_id, kind)
-        log.exception("تحلیل %s برای کاربر %s با خطای زیرساخت متوقف شد.", kind, user_id)
+            QUOTA.refund(user_id, "api")
+        log.exception("تحلیل API برای کاربر %s با خطای زیرساخت متوقف شد.", user_id)
         return "⚠️ سرویس تحلیل موقتاً در دسترس نیست؛ سهمیه‌ی این درخواست برگردانده شد. کمی بعد دوباره تلاش کن."
 
     log.info(
-        "حالت %s: %s | ok=%s | دلیل=%s | %.1f ثانیه | زمینه %s کاراکتر | کاربر %s",
-        provider,
+        "تحلیل API: %s | ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر | کاربر %s",
         query[:50],
         result.get("ok"),
         result.get("reason"),
         result.get("elapsed", 0),
-        result.get("meta", {}).get("chars"),
+        (result.get("meta") or {}).get("chars"),
         user_id,
     )
-    return compose_deep_text(store, query, result, user_id=user_id)
+    return compose_api_text(result, user_id=user_id)
 
 
 async def _edit_or_split(query, text: str) -> None:
@@ -593,18 +531,8 @@ async def _edit_or_split(query, text: str) -> None:
             await query.message.reply_text(chunk)
 
 
-PROGRESS_TEXT = {
-    "deep": (
-        "🔓 در حال تحلیل متن کامل با مدل محلی «{model}»…\n"
-        "این کار ممکن است چند دقیقه طول بکشد. لازم نیست کاری کنی؛ "
-        "نتیجه همین‌جا جایگزین می‌شود."
-    ),
-    "api": ("⚡ در حال تحلیل با API «{model}»…\nمعمولاً کمتر از ۳۰ ثانیه طول می‌کشد."),
-}
-
-
-async def _on_deep_button(update: Update, kind: str) -> None:
-    """دکمه‌ی تحلیل (مدل محلی یا API) زیر پاسخ سریع."""
+async def api_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """دکمه‌ی «⚡ تحلیل با API» زیر پاسخ."""
     callback = update.callback_query
     if callback is None:
         return
@@ -620,26 +548,16 @@ async def _on_deep_button(update: Update, kind: str) -> None:
         )
         return
 
-    if user_id is not None and QUOTA.remaining(user_id, kind) <= 0:
-        await _edit_or_split(callback, quota_exhausted_text(user_id, kind))
+    if user_id is not None and QUOTA.remaining(user_id, "api") <= 0:
+        await _edit_or_split(callback, quota_exhausted_text(user_id))
         return
 
-    await _edit_or_split(callback, PROGRESS_TEXT[kind].format(model=deep.provider_label(kind)))
-    text = await run_deep(STORE, entry["query"], provider=kind, user_id=user_id)
+    await _edit_or_split(callback, PROGRESS_TEXT["api"].format(model=api_llm.model_label()))
+    text = await run_api_analysis(STORE, entry["query"], user_id=user_id)
     await _edit_or_split(callback, text)
 
 
-async def deep_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """دکمه‌ی «تحلیل مدل» (Ollama)."""
-    await _on_deep_button(update, "deep")
-
-
-async def api_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """دکمه‌ی «تحلیل با API» (سرویس ابری)."""
-    await _on_deep_button(update, "api")
-
-
-async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str) -> None:
+async def _analysis_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind: str) -> None:
     if not update.message:
         return
     if not is_addressed_to_bot(update, context):
@@ -647,7 +565,7 @@ async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind
     if await _maybe_replacement(update, context):
         return
     try:
-        await _deep_command_inner(update, context, kind)
+        await _analysis_command_inner(update, context, kind)
     except Exception:
         log.exception("خطای پیش‌بینی‌نشده در دستور تحلیل؛ پیام جایگزین فرستاده شد.")
         try:
@@ -656,7 +574,7 @@ async def _deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE, kind
             log.exception("ارسال پیام جایگزین هم ناموفق بود.")
 
 
-async def _deep_command_inner(
+async def _analysis_command_inner(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     kind: str,
@@ -670,32 +588,29 @@ async def _deep_command_inner(
         )
         return
 
-    user_id = getattr(getattr(update.message, "from_user", None), "id", None)
-
-    if kind == "api" and not can_offer_api():
-        facts = fallback.answer(STORE, question) or ""
-        note = "⚠️ حالت API تنظیم نشده است (کلید API در Secrets نیست).\nپاسخ فوری از داده:\n\n"
-        await _reply_safely(update.message, note + (facts or GREETING))
+    # `/deep` همان مسیر پاسخ محلی است (بی‌سهمیه و با همان اعتبارسنجی)؛ فقط
+    # برای کسانی که عادت به دستور دارند نگه داشته شده.
+    if kind == "deep":
+        await answer_locally(update.message, question)
         return
 
-    if kind == "deep" and not MODEL_READY:
-        facts = fallback.answer(STORE, question) or ""
-        note = "⚠️ مدل محلیِ تحلیل بدون سانسور روی این اجرا در دسترس نیست.\nپاسخ فوری از داده:\n\n"
-        await _reply_safely(update.message, note + (facts or GREETING))
-        return
-
-    if user_id is not None and QUOTA.remaining(user_id, kind) <= 0:
-        await _reply_safely(update.message, quota_exhausted_text(user_id, kind))
-        return
-
-    try:
-        placeholder = await update.message.reply_text(
-            PROGRESS_TEXT[kind].format(model=deep.provider_label(kind))
+    if not can_offer_api():
+        await _reply_safely(
+            update.message,
+            "⚠️ حالت API تنظیم نشده است (کلید API در Secrets نیست).\n"
+            "همین پرسش را بدون دستور بفرست تا با مدل محلی جواب بگیری.",
         )
-    except (BadRequest, TelegramError) as exc:
-        log.warning("ارسال پیام پیشرفت ناموفق: %s", exc)
-        placeholder = None
-    text = await run_deep(STORE, question, provider=kind, user_id=user_id)
+        return
+
+    user_id = getattr(getattr(update.message, "from_user", None), "id", None)
+    if user_id is not None and QUOTA.remaining(user_id, "api") <= 0:
+        await _reply_safely(update.message, quota_exhausted_text(user_id))
+        return
+
+    placeholder = await _try_reply(
+        update.message, PROGRESS_TEXT["api"].format(model=api_llm.model_label())
+    )
+    text = await run_api_analysis(STORE, question, user_id=user_id)
     if placeholder is None:
         await _reply_safely(update.message, text)
         return
@@ -710,13 +625,13 @@ async def _deep_command_inner(
 
 
 async def deep_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/deep <سوال> — تحلیل با مدل محلی."""
-    await _deep_command(update, context, "deep")
+    """/deep <سوال> — تحلیل با مدل محلی (همان مسیر پاسخ عادی)."""
+    await _analysis_command(update, context, "deep")
 
 
 async def api_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/api <سوال> — تحلیل با سرویس ابری."""
-    await _deep_command(update, context, "api")
+    await _analysis_command(update, context, "api")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -745,120 +660,35 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
     if not user_text:
         return
 
-    user_data = getattr(context, "user_data", None)
-    waiting_since = user_data.get(UNCENSORED_WAIT_KEY) if isinstance(user_data, dict) else None
-    if waiting_since and time.time() - waiting_since > UNCENSORED_WAIT_TTL:
-        user_data.pop(UNCENSORED_WAIT_KEY, None)
-        waiting_since = None
-
-    if user_text == UNCENSORED_CANCEL_BUTTON:
-        if isinstance(user_data, dict):
-            user_data.pop(UNCENSORED_WAIT_KEY, None)
-        await _reply_safely(
-            update.message, "باشه، لغو شد. هر وقت خواستی از دکمه‌ی تحلیل استفاده کن."
-        )
-        return
-
-    if user_text == UNCENSORED_MENU_BUTTON:
-        if not can_offer_deep():
-            await _reply_safely(
-                update.message,
-                "مدل تحلیل فعلاً آماده نیست؛ پاسخ‌های سریع داده‌محور همچنان کار می‌کنند.",
-            )
-            return
-        if isinstance(user_data, dict):
-            user_data[UNCENSORED_WAIT_KEY] = time.time()
-        await _reply_safely(
-            update.message,
-            "سؤال درباره‌ی استاد یا درس را بفرست تا همان را با تحلیل بدون سانسور بررسی کنم.\n"
-            "این درخواست تا ۱۰ دقیقه منتظر می‌ماند.",
-            reply_markup=quick_action_keyboard(getattr(update.message.chat, "type", None)),
-        )
-        return
-
-    if waiting_since:
-        user_data.pop(UNCENSORED_WAIT_KEY, None)
-        await _deep_command_inner(update, context, "deep", question_override=user_text)
-        return
-
-    try:
-        placeholder = await update.message.reply_text("در حال بررسی…")
-    except (BadRequest, TelegramError) as exc:
-        # پیام «در حال بررسی» فقط آرامش‌بخش است؛ اگر تلگرام ردش کرد، متن اصلی
-        # را بدون آن می‌فرستیم و هندلر نباید بشکند.
-        log.warning("ارسال پیام موقت ناموفق: %s", exc)
-        placeholder = None
+    placeholder = await _try_reply(update.message, "در حال بررسی…")
     try:
         await update.message.chat.send_action(ChatAction.TYPING)
     except TelegramError as exc:
         log.debug("ارسال اکشن typing ناموفق: %s", exc)
 
-    _context_text, stats = STORE.build_context(user_text)
-    log.info(
-        "سوال: %s | کلیدواژه‌ها: %s | زمینه: %s کاراکتر (~%s توکن) | استادها: %s | درس‌ها: %s",
-        user_text[:60],
-        stats["keywords"],
-        stats["chars"],
-        stats["tokens"],
-        stats["professors"],
-        stats["courses"],
-    )
-
+    # پاسخ داده‌محور فقط داخلی است: واکنش و میم را انتخاب می‌کند و هرگز به
+    # کاربر فرستاده نمی‌شود. کاربر تنها تحلیل مدل را می‌بیند.
     facts = fallback.answer(STORE, user_text)
     reaction_emoji = None
     if facts:
         reaction_emoji = reactions.reaction_for_query(STORE, user_text, facts)
         await _react_to_message(update.message, context.bot, reaction_emoji)
 
-    # با MODEL_SUMMARY=1 هر پیام با مدل محلی + لایهٔ ادعاهای مستند (deep.analyze)
-    # تحلیل می‌شود؛ پاسخ قطعی فقط وقتی می‌آید که مدل در دسترس نباشد یا تحلیل رد شود.
-    answer = ""
-    model_failed = False
-    if MODEL_SUMMARY:
-        try:
-            result = await asyncio.to_thread(_analyze_serialized, STORE, user_text, "local")
-            answer = compose_auto_text(STORE, user_text, result)
-            if not answer and result.get("model_failed"):
-                model_failed = True
-        except llm.LLMError as exc:
-            log.error("خطای مدل: %s", exc)
-            model_failed = True
-        except Exception:
-            log.exception("خطای پیش‌بینی‌نشدهٔ مدل")
-            model_failed = True
+    result = await _analyze_local(STORE, user_text)
+    log.info(
+        "سوال: %s | ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر",
+        user_text[:60],
+        result.get("ok"),
+        result.get("reason"),
+        result.get("elapsed", 0),
+        (result.get("meta") or {}).get("chars"),
+    )
+    answer = compose_answer(result)
 
-    useful = bool(answer)
-
-    if facts:
-        if useful:
-            final = f"{facts}\n\n🤖 جمع‌بندی مدل:\n{answer}"
-        else:
-            final = facts + (fallback.OFFLINE_NOTE if model_failed else "")
-        log.info(
-            "پاسخ قطعی ارسال شد (جمع‌بندی مدل: %s | مدل صدا زده شد: %s).", useful, MODEL_SUMMARY
-        )
-    elif answer:
-        final = answer
-    elif not MODEL_SUMMARY:
-        log.info("سوال خارج از دیتا و جمع‌بندی مدل خاموش است ⇒ راهنما ارسال شد.")
-        final = GREETING
-    else:
-        log.error("نه مدل پاسخ داد و نه پاسخی از دیتا ساخته شد.")
-        final = FALLBACK_MESSAGE
-    answer = final
-    if placeholder is not None:
-        try:
-            await placeholder.delete()
-        except TelegramError:
-            pass
-
-    # دکمه‌ی «تحلیل با مدل» فقط زیر پاسخ واقعی داده می‌آید (نه پیام راهنما)
-    keyboard = None
-    if facts:
-        user = getattr(update.message, "from_user", None)
-        keyboard = deep_keyboard(user_text, getattr(user, "id", None))
-
-    await _reply_safely(update.message, answer, reply_markup=keyboard)
+    # دکمه‌ی ابری فقط زیر پاسخ واقعی می‌آید، نه زیر پیام‌های وضعیت.
+    user = getattr(update.message, "from_user", None)
+    keyboard = api_keyboard(user_text, getattr(user, "id", None)) if result.get("ok") else None
+    await _replace_or_send(update.message, placeholder, answer, reply_markup=keyboard)
     if facts and reaction_emoji in memes.FUNNY_REACTIONS:
         await _send_meme(update.message, user_text, reaction_emoji)
 
@@ -906,60 +736,26 @@ async def on_startup(app) -> None:
         log.info(
             "این نمونه %.0f دقیقه اجرا می‌شود، سپس جایش را به run بعدی می‌دهد.", RUN_DURATION_MINUTES
         )
-    global MODEL_READY
-    if not (MODEL_SUMMARY or DEEP_ENABLED):
-        log.info(
-            "هم MODEL_SUMMARY و هم DEEP_MODE خاموش‌اند ⇒ پاسخ‌ها فقط از داده "
-            "ساخته می‌شوند؛ نیازی به Ollama نیست."
-        )
-        return
-
-    def enable_api_fallback() -> bool:
-        """اگر مدل محلی نبود و حالت محلیِ بدون سانسور خاموش است، API جایگزین شود."""
-        if (
-            DEEP_ENABLED
-            and api_llm.enabled()
-            and not MODEL_SUMMARY
-            and not deep.UNCENSORED_LOCAL_ONLY
-        ):
-            global MODEL_READY
-            MODEL_READY = True
-            log.info(
-                "حالت «تحلیل با مدل» از طریق API «%s» فعال شد (دکمه‌ی زیر پاسخ + /deep).",
-                api_llm.model_label(),
-            )
-            return True
-        return False
-
+    # مدل محلی تنها منبع پاسخ است؛ پس آماده‌بودنش را همین‌جا بررسی و مدل را
+    # گرم می‌کنیم تا اولین پرسش کاربر معطل بارگذاری وزن‌ها نماند.
     if not llm.server_reachable():
-        # رانر مهمان Ollama ندارد؛ انتظار طولانی فقط راه‌اندازی ربات را
-        # عقب می‌اندازد و کاربر هم تا آن موقع بی‌پاسخ می‌ماند.
-        log.info(
-            "سرویس Ollama روی %s بالا نیست.",
+        log.error(
+            "سرویس Ollama روی %s بالا نیست؛ تا آماده شدنش کاربران پیام «مدل در دسترس نیست» می‌گیرند.",
             llm.OLLAMA_HOST,
         )
-        if not enable_api_fallback():
-            log.info("حالت مدل غیرفعال می‌ماند و پاسخ‌ها فوری از داده ساخته می‌شوند.")
         return
     if not llm.wait_for_server(timeout=120):
         log.error("سرویس Ollama در %s بالا نیامد.", llm.OLLAMA_HOST)
-        if not enable_api_fallback():
-            log.error("حالت مدل غیرفعال می‌ماند.")
         return
     log.info("سرویس Ollama در دسترس است (%s).", llm.OLLAMA_HOST)
     if not llm.model_is_available():
         log.error(
-            "مدل «%s» نصب نیست (ollama pull %s).",
+            "مدل «%s» نصب نیست (ollama pull %s)؛ تا نصب شدنش کاربران پیام «مدل در دسترس نیست» می‌گیرند.",
             llm.MODEL_NAME,
             llm.MODEL_NAME,
         )
-        if not enable_api_fallback():
-            log.error("حالت مدل غیرفعال می‌ماند.")
         return
-    MODEL_READY = True
-    log.info("حالت «تحلیل با مدل» محلی فعال شد (دکمه‌ی زیر پاسخ + /deep).")
-    # بارگذاری مدل در حافظه پس‌زمینه انجام می‌شود تا شروع ربات منتظر آن نماند.
-    log.info("مدل «%s» در پس‌زمینه در حال بارگذاری در حافظه است.", llm.MODEL_NAME)
+    log.info("مدل «%s» آماده است؛ در پس‌زمینه در حافظه گرم می‌شود.", llm.MODEL_NAME)
     app.create_task(asyncio.to_thread(llm.preload))
 
 
@@ -978,7 +774,6 @@ def build_application():
     app.add_handler(CommandHandler(["start", "help"], start_command))
     app.add_handler(CommandHandler("deep", deep_command))
     app.add_handler(CommandHandler("api", api_command))
-    app.add_handler(CallbackQueryHandler(deep_callback, pattern=r"^deep:"))
     app.add_handler(CallbackQueryHandler(api_callback, pattern=r"^api:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_error_handler(on_error)

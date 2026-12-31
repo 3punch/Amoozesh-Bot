@@ -32,15 +32,22 @@ def test_startup_does_not_offer_cloud_as_uncensored_mode(monkeypatch) -> None:
     async def no_updates(**_kwargs):
         return []
 
-    app = SimpleNamespace(bot=SimpleNamespace(get_updates=no_updates))
-    monkeypatch.setattr(bot, "MODEL_READY", False)
-    monkeypatch.setattr(bot, "MODEL_SUMMARY", False)
-    monkeypatch.setattr(bot, "DEEP_ENABLED", True)
+    preloaded: list[bool] = []
+
+    def fake_preload() -> bool:
+        preloaded.append(True)
+        return True
+
+    app = SimpleNamespace(
+        bot=SimpleNamespace(get_updates=no_updates),
+        create_task=lambda coro: asyncio.run(coro),
+    )
     monkeypatch.setattr(bot, "RUN_DURATION_MINUTES", 0)
     monkeypatch.setattr(deep, "UNCENSORED_LOCAL_ONLY", True)
     monkeypatch.setattr(api_llm, "enabled", lambda: True)
     monkeypatch.setattr(llm, "server_reachable", lambda: False)
+    monkeypatch.setattr(llm, "preload", fake_preload)
 
     asyncio.run(bot.on_startup(app))
 
-    assert bot.MODEL_READY is False
+    assert preloaded == [], "وقتی Ollama بالا نیست، مدل نباید گرم شود"

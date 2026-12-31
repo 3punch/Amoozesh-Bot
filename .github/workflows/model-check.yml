@@ -2,7 +2,7 @@ name: Test Model Quality
 
 # تست کیفیت مدل محلی بدون تلگرام، روی self-hosted runner.
 # Actions → Test Model Quality → Run workflow
-# در کادر «question» هر سوالی می‌توانی بنویسی و پاسخ واقعی Inkling 2 Mini را
+# در کادر «question» هر سوالی می‌توانی بنویسی و پاسخ واقعی gemma3:4b را
 # همراه با زمینه‌ای که به مدل رسیده، در لاگ همین job می‌بینی.
 
 on:
@@ -15,7 +15,7 @@ on:
       model:
         description: 'نام مدل در Ollama'
         required: false
-        default: 'inkling-2-mini'
+        default: 'gemma3:4b'
       deep:
         description: 'حالت «تحلیل با مدل» را هم تست کن (کندتر است)'
         type: boolean
@@ -30,7 +30,7 @@ jobs:
     runs-on: [self-hosted, amoozesh-bot]
     timeout-minutes: 60
     env:
-      MODEL_NAME: ${{ inputs.model || 'inkling-2-mini' }}
+      MODEL_NAME: ${{ inputs.model || 'gemma3:4b' }}
       OLLAMA_HOST: http://127.0.0.1:11434
       NUM_CTX: "8192"
       MAX_TOKENS: "512"

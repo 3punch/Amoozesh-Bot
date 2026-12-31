@@ -5,7 +5,7 @@
 (پیش‌فرض http://127.0.0.1:11434) صدا زده می‌شود. هیچ API key ای لازم نیست.
 
 متغیرهای محیطی:
-    MODEL_NAME     نام مدل در Ollama            (پیش‌فرض: Gemma 4 12B Heretic)
+    MODEL_NAME     نام مدل در Ollama            (پیش‌فرض: gemma3:4b)
     THINK          حالت استدلال مدل‌های Qwen3    (۰ = خاموش، پیش‌فرض)
     OLLAMA_HOST    آدرس سرویس Ollama            (پیش‌فرض: http://127.0.0.1:11434)
     NUM_CTX        اندازه پنجره‌ی زمینه          (پیش‌فرض: 8192)
@@ -17,12 +17,16 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 
 import requests
 
-MODEL_NAME = os.getenv("MODEL_NAME", "hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M")
+log = logging.getLogger("amoozeshbot.llm")
+
+# مدل پیش‌فرض: سبک، فارسی‌فهم و قابل اجرا روی runner مهمان GitHub (۴ هسته/۱۶GiB).
+MODEL_NAME = os.getenv("MODEL_NAME", "gemma3:4b")
 # مدل‌های Qwen3 به‌طور پیش‌فرض «فکر کردن» طولانی دارند که برای پاسخ کوتاه
 # فارسی فقط تأخیر تولید می‌کند؛ خاموشش می‌کنیم.
 THINK = os.getenv("THINK", "0") == "1"
@@ -174,10 +178,14 @@ def generate(
     return content
 
 
-def preload() -> bool:
-    """مدل را از قبل در حافظه بار می‌کند تا اولین پاسخ کاربر سریع باشد."""
+def preload(timeout: int | None = None) -> bool:
+    """مدل را از قبل در حافظه بار می‌کند تا اولین پاسخ کاربر معطل نماند.
+
+    یک درخواست کوتاه با ``keep_alive`` مدل را در RAM نگه می‌دارد؛ خطای شبکه
+    یا مدل نصب‌نشده فقط ``False`` برمی‌گرداند تا راه‌اندازی ربات نشکند.
+    """
     try:
-        requests.post(
+        response = requests.post(
             f"{OLLAMA_HOST}/api/generate",
             json={
                 "model": MODEL_NAME,
@@ -186,8 +194,18 @@ def preload() -> bool:
                 "keep_alive": KEEP_ALIVE,
                 "options": {"num_predict": 8, "num_ctx": 512},
             },
-            timeout=min(LLM_TIMEOUT, 120),
+            timeout=timeout or min(LLM_TIMEOUT, 180),
         )
-        return True
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        log.warning("بارگذاری مدل «%s» در حافظه ناموفق بود: %s", MODEL_NAME, exc)
         return False
+    if response.status_code != 200:
+        log.warning(
+            "بارگذاری مدل «%s» با HTTP %s رد شد: %s",
+            MODEL_NAME,
+            response.status_code,
+            response.text[:200],
+        )
+        return False
+    log.info("مدل «%s» در حافظه گرم شد (keep_alive=%s).", MODEL_NAME, KEEP_ALIVE)
+    return True

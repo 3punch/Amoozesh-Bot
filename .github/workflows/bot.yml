@@ -1,13 +1,13 @@
 name: Run Telegram Bot 24/7
 
-# ربات روی runner مهمان GitHub (ubuntu-latest) اجرا می‌شود تا همیشه در دسترس باشد؛
-# پاسخ سریع از داده‌های قطعی هیچ نیازی به مدل و Ollama ندارد.
+# ربات روی runner مهمان GitHub (ubuntu-latest) اجرا می‌شود تا همیشه در دسترس باشد.
 #
-# برای «تحلیل بدون سانسور»، Ollama روی runner مهمان مدل Heretic Gemma 4 12B را
-# اجرا می‌کند (الگو از IRCbot). وزن مدل در GitHub Actions cache می‌شود تا هر run
-# دوباره دانلود نشود. مرحله‌ی مدل اختیاری است و نبودش ربات را متوقف نمی‌کند:
-# پاسخ سریع داده‌محور و دکمه‌ی API (اگر کلید باشد) باقی می‌مانند؛ /deep هرگز
-# بی‌صدا به API ابری سوییچ نمی‌کند.
+# پاسخ‌دهی فقط با مدل محلی است: Ollama روی همان runner مدل gemma3:4b را اجرا
+# می‌کند (سبک، فارسی‌فهم و در حد ۴ هسته/۱۶GiB). وزن مدل در GitHub Actions cache
+# می‌ماند و اسکریپت scripts/ensure_ollama_model.sh آن را یک‌بار دانلود، سپس در
+# حافظه گرم می‌کند تا اولین پرسش کاربر معطل بارگذاری وزن‌ها نماند. پاسخ
+# داده‌محور (quick answer) دیگر به کاربر نمی‌رسد؛ اگر مدل آماده نشود، ربات
+# صادقانه می‌گوید «مدل در دسترس نیست» و کاربر فهرست داده نمی‌گیرد.
 #
 # زنجیره‌ی تلاش نامحدود (همان الگوی AmoozeshBotX):
 #  ۱) cron هر ۱۵ دقیقه فقط «safety net» است؛ در انتهای هر job موفق، مرحله‌ی
@@ -40,8 +40,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355          # سقف Actions برای هر job = ۳۶۰ دقیقه؛ ۵ دقیقه حاشیه
     env:
-      # مدل محلی کوچک و قابل اعتماد (همان مدل بله)؛ هر پیام با این مدل + ادعاهای مستند تحلیل می‌شود.
-      MODEL_NAME: qwen3:8b
+      # تنها منبع پاسخ: مدل محلی. هر پیام با این مدل + ادعاهای مستند تحلیل می‌شود.
+      MODEL_NAME: gemma3:4b
       UNCENSORED_LOCAL_ONLY: "1"
       # --- تحلیل با مدل از طریق Dahl API (کلید در Secret مخزن: DAHL_API_KEY)
       # اگر Secret نباشد، API_KEY خالی می‌ماند و ربات مثل قبل محلی است.
@@ -49,11 +49,6 @@ jobs:
       API_BASE_URL: https://inference.dahl.global/v1
       API_MODEL: deepseek-ai/DeepSeek-V4-Flash-0731
       ENABLE_CLOUD_API: "1"
-      # "1" = هر پیام ابتدا با مدل محلی + لایهٔ ادعاهای مستند تحلیل شود؛
-      # پاسخ قطعی تنها پشتیبانِ شکست مدل است، نه پاسخ پیش‌فرض.
-      MODEL_SUMMARY: "1"
-      # "1" = دکمه‌ی «🔓 تحلیل بدون سانسور» و دستور /deep هم فعال بمانند.
-      DEEP_MODE: "1"
       # --- سهمیه‌ی روزانه‌ی هر کاربر (روی شاخه‌ی bot-state)
       QUOTA_PERSIST: "1"
       QUOTA_STATE_BRANCH: bot-state
@@ -96,9 +91,11 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.ollama/models
-          key: ollama-qwen3-8b-${{ runner.os }}-v1
+          # کلید به مدل گره خورده تا تغییر مدل، کش بی‌ربط را تحویل ندهد.
+          key: ollama-gemma3-4b-${{ runner.os }}-v1
+          restore-keys: ollama-gemma3-4b-${{ runner.os }}-
 
-      # تست‌ها مسیر اجرا را نمی‌بندند: ربات با پاسخ قطعی از داده همیشه بالا می‌آید.
+      # تست‌ها مسیر اجرا را نمی‌بندند: پاسخ‌دهی به مدل محلی وابسته است، نه به تست‌ها.
       # شکست تست در Issue ثبت و با سبز شدن دوباره بسته می‌شود — سکوت هرگز رخ نمی‌دهد.
       - name: Run tests (non-blocking — bot always starts)
         id: tests
@@ -111,7 +108,7 @@ jobs:
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             {
-              echo "تست‌های آفلاین شکست خوردند، ولی ربات بالا آمد و پاسخ قطعی از داده می‌فرستد."
+              echo "تست‌های آفلاین شکست خوردند، ولی ربات بالا آمد و با مدل محلی پاسخ می‌دهد."
               echo
               echo "- کامیت: \`${GITHUB_SHA:0:7}\`"
               echo "- اجرا: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
@@ -130,7 +127,7 @@ jobs:
             if [ -n "$num" ]; then
               gh issue comment "$num" --body-file /tmp/body.md || true
             else
-              gh issue create --title "❌ تست آفلاین شکست خورد — ربات با پاسخ قطعی بالا است" \
+              gh issue create --title "❌ تست آفلاین شکست خورد — ربات با مدل محلی بالا است" \
                 --body-file /tmp/body.md || true
             fi
           fi
@@ -150,14 +147,15 @@ jobs:
             gh issue close "$num"
           fi
 
-      # Ollama و Qwen3-8B را آماده می‌کند؛ کش مانع دانلود دوباره در هر اجرا می‌شود.
-      # نبود مدل نباید ربات را از کار بیندازد (پاسخ قطعی پشتیبان است).
-      - name: Ensure local AI model is available (optional)
-        continue-on-error: true
-        timeout-minutes: 8
+      # Ollama را بالا می‌آورد، gemma3:4b را (اگر لازم باشد) دانلود می‌کند و
+      # مدل را با keep_alive در حافظه گرم می‌کند. این مرحله دیگر اختیاری نیست:
+      # بدون مدل، پاسخ‌دهی معنا ندارد و شکست باید در Actions دیده شود.
+      - name: Prepare local AI model (gemma3:4b)
+        timeout-minutes: 20
         env:
-          MODEL_NAME: qwen3:8b
-          MIN_MEMORY_GIB: "8"
+          MODEL_NAME: gemma3:4b
+          OLLAMA_KEEP_ALIVE: 6h
+          MIN_MEMORY_GIB: "6"
           MIN_DISK_GIB: "8"
         run: bash scripts/ensure_ollama_model.sh
 

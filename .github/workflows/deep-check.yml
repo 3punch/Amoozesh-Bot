@@ -1,6 +1,6 @@
 name: Deep Mode Check
 
-# دیدن خروجی واقعی مدل محلی Inkling 2 Mini در حالت «تحلیل با مدل»، بدون تلگرام.
+# دیدن خروجی واقعی مدل محلی gemma3:4b (همان مدل تولید) در حالت «تحلیل با مدل»، بدون تلگرام.
 # Actions → Deep Mode Check → Run workflow؛ نتیجه به‌صورت یک Issue ثبت می‌شود
 # تا خواندنش راحت باشد (لاگ Actions سخت‌تر خوانده می‌شود).
 
@@ -10,7 +10,7 @@ on:
       model:
         description: 'نام مدل در Ollama'
         required: false
-        default: 'inkling-2-mini'
+        default: 'gemma3:4b'
       question:
         description: 'پرسش (خالی = سه پرسش نمونه)'
         required: false
@@ -30,7 +30,7 @@ jobs:
     runs-on: [self-hosted, amoozesh-bot]
     timeout-minutes: 90
     env:
-      MODEL_NAME: ${{ inputs.model || 'inkling-2-mini' }}
+      MODEL_NAME: ${{ inputs.model || 'gemma3:4b' }}
       OLLAMA_HOST: http://127.0.0.1:11434
       THINK: "0"
       DEEP_NUM_CTX: "8192"
