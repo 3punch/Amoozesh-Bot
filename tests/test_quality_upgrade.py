@@ -392,6 +392,17 @@ class TestDeepContextBudget(unittest.TestCase):
         self.assertIn(longest, context)
         self.assertGreaterEqual(meta["comments"]["included"], 1)
 
+    def test_shorter_context_cuts_on_section_boundary(self):
+        """زمینه‌ی کوتاه‌شده‌ی تلاش دوم هم نباید وسط جمله‌ی نظرها را ببرد."""
+        import deep
+
+        context = "## الف\n" + ("الف " * 60) + "\n\n## ب\n" + ("ب " * 200)
+        short = deep.shorter_context(context, 0.5)
+        self.assertLess(len(short), len(context))
+        self.assertLessEqual(len(short), len(context) // 2)
+        # ادامه‌ی متن از سر یک بخش کامل شروع می‌شود، نه وسط جمله
+        self.assertTrue(context[len(short) :].lstrip().startswith("## "))
+
     def test_keeps_structured_facts_in_tiny_budget(self):
         context, meta = self._build(600)
         self.assertLessEqual(len(context), 600)
