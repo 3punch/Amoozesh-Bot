@@ -2,7 +2,7 @@
 # آماده‌سازی سرویس Ollama و مدل انتخاب‌شده؛ قابل استفاده روی runner مهمان یا شخصی.
 #
 # متغیرها:
-#   MODEL_NAME       نام مدل در Ollama             (پیش‌فرض: Gemma 4 12B Heretic)
+#   MODEL_NAME       نام مدل در Ollama             (قابل تنظیم)
 #   OLLAMA_HOST      آدرس Ollama                   (پیش‌فرض: http://127.0.0.1:11434)
 #   MIN_MEMORY_GIB   حداقل RAM/VRAMGiB            (پیش‌فرض: 6)
 #   MIN_DISK_GIB     فضای آزاد برای دانلود مدل    (پیش‌فرض: 8)
@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-MODEL_NAME="${MODEL_NAME:-hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M}"
+MODEL_NAME="${MODEL_NAME:-gemma3:4b}"
 OLLAMA_HOST="${OLLAMA_HOST:-http://127.0.0.1:11434}"
 MIN_MEMORY_GIB="${MIN_MEMORY_GIB:-6}"
 MIN_DISK_GIB="${MIN_DISK_GIB:-8}"
@@ -104,7 +104,23 @@ if [ "$free_gib" -lt "$MIN_DISK_GIB" ]; then
   fail "فضای آزاد ${free_gib}GiB است؛ برای دانلود «$MODEL_NAME» حداقل ${MIN_DISK_GIB}GiB لازم است."
 fi
 info "دانلود یک‌باره‌ی «$MODEL_NAME» شروع شد (فضای آزاد: ${free_gib}GiB)…"
-timeout 600 ollama pull "$MODEL_NAME" || fail "دانلود مدل «$MODEL_NAME» ناموفق بود یا بیش از حد طول کشید."
+# پاسخ‌های موقت CDN/HF (مثلاً «http: no Location header in response») گاهی پس از
+# دانلود کامل بلاب در مرحله‌ی manifest رخ می‌دهند؛ تلاش دوباره بدون دانلود دوباره‌ی بلاب
+# معمولاً کافی است.
+pull_ok=0
+for attempt in 1 2 3; do
+  if timeout 840 ollama pull "$MODEL_NAME"; then
+    pull_ok=1
+    break
+  fi
+  if [ "$attempt" -lt 3 ]; then
+    info "تلاش دانلود #$attempt ناموفق بود؛ $attempt ثانیه دیگر تلاش دوباره می‌شود…"
+    sleep "$attempt"
+  fi
+done
+if [ "$pull_ok" != "1" ]; then
+  fail "دانلود مدل «$MODEL_NAME» ناموفق بود یا بیش از حد طول کشید."
+fi
 
 ollama show "$MODEL_NAME" >/dev/null 2>&1 || fail \
   "مدل «$MODEL_NAME» بعد از دانلود در Ollama دیده نمی‌شود."
