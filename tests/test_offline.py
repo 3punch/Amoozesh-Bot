@@ -537,38 +537,8 @@ def test_end_to_end():
     import types
 
     import EntekhabVahedBot as bot
-    import llm
+    import prompts
 
-    # --- حالت پیش‌فرض: بدون مدل، پاسخ فوری از داده
-    bot.MODEL_SUMMARY = False
-    called = {"n": 0}
-
-    def spy(*a, **kw):
-        called["n"] += 1
-        return "نباید صدا زده شود"
-
-    llm.generate = spy
-    ctx_fast = types.SimpleNamespace(bot=types.SimpleNamespace(id=1, username="b"))
-
-    msg_fast = FakeMessage("استاد آذر ابوالقاسمی چطور استادی هستن")
-    asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg_fast), ctx_fast))
-    check("پیش‌فرض: مدل صدا زده نشد", called["n"] == 0, str(called))
-    check(
-        "پیش‌فرض: پاسخ قطعی فوری رسید",
-        "ارفاق" in msg_fast.answers[-1] and "جمع‌بندی مدل" not in msg_fast.answers[-1],
-    )
-
-    msg_unknown = FakeMessage("سیب زمینی چند؟")
-    asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg_unknown), ctx_fast))
-    check(
-        "پیش‌فرض: سوال بی‌ربط پاسخ صریح «پیدا نشد» گرفت (بدون معطلی مدل)",
-        "پیدا نکردم" in msg_unknown.answers[-1],
-        msg_unknown.answers[-1][:60],
-    )
-    check("پیش‌فرض: مدل حتی برای سوال بی‌ربط صدا زده نشد", called["n"] == 0, str(called))
-
-    # --- حالت پیش‌فرض جدید: هر پیام با مدل محلی + ادعاهای مستند تحلیل می‌شود
-    bot.MODEL_SUMMARY = True
     analyze_calls = {"n": 0}
 
     def fake_analyze(store, query, provider="local"):
@@ -579,85 +549,91 @@ def test_end_to_end():
                 "text": "نتیجه: این درس ویژه‌ی ورودی ۱۴۰۳ است و برای بقیه‌ی ورودی‌ها بسته است.",
                 "reason": "ok",
                 "model_failed": False,
-                "provider": "local",
-                "model": "مدل هوش مصنوعی",
+                "provider": provider,
+                "model": "gemma3:4b",
                 "elapsed": 0.1,
-                "meta": {},
+                "meta": {"chars": 1200},
+            }
+        if "سیب زمینی" in query:
+            return {
+                "ok": False,
+                "text": "",
+                "reason": "برای این پرسش داده‌ای پیدا نشد",
+                "no_data": True,
+                "model_failed": False,
+                "provider": provider,
+                "model": "gemma3:4b",
+                "elapsed": 0.1,
+                "meta": {"chars": 0},
             }
         return {
             "ok": False,
             "text": "",
             "reason": "مدل پاسخ خالی برگرداند.",
             "model_failed": True,
-            "provider": "local",
-            "model": "مدل هوش مصنوعی",
+            "provider": provider,
+            "model": "gemma3:4b",
             "elapsed": 0.1,
-            "meta": {},
+            "meta": {"chars": 900},
         }
 
     original_analyze = bot._analyze_serialized
     bot._analyze_serialized = fake_analyze
+    try:
+        ctx = types.SimpleNamespace(bot=types.SimpleNamespace(id=1, username="amoozeshbot"))
 
-    msg = FakeMessage("بهینه سازی خطی برای ورودی ۱۴۰۳ مجازه؟")
-    update = types.SimpleNamespace(message=msg)
-    context = types.SimpleNamespace(bot=types.SimpleNamespace(id=1, username="amoozeshbot"))
+        # ۱) پاسخ کاربر فقط تحلیل مدل است
+        msg = FakeMessage("بهینه سازی خطی برای ورودی ۱۴۰۳ مجازه؟")
+        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg), ctx))
+        reply = msg.answers[-1]
+        check("مدل برای هر پیام صدا زده می‌شود", analyze_calls["n"] == 1, str(analyze_calls))
+        check("پاسخ تحلیلی مدل رسید", "تحلیل مدل محلی" in reply, reply[:80])
+        check("نام مدل در پاسخ دیده می‌شود", "gemma3:4b" in reply, reply[:80])
+        check("نتیجه‌ی مدل رسید", "ویژه‌ی ورودی ۱۴۰۳" in reply, reply[:150])
+        check("پیام «در حال بررسی…» پاک شد", msg.placeholders[0].deleted == 1)
 
-    asyncio.run(bot.handle_message(update, context))
-    reply = msg.answers[-1]
-    check("تحلیل مدل پیش‌فرض است", analyze_calls["n"] == 1, str(analyze_calls))
-    check("پاسخ تحلیلی مدل رسید", "پاسخ تحلیلی" in reply, reply[:80])
-    check("حکم درست است", "مجاز است ✅" in reply, reply[:100])
-    check("دلیل از داده آمده", "ویژه‌ی ورودی ۱۴۰۳" in reply, reply[:150])
-    check("حکم قطعی داده هم نمایش داده شد", "حکم داده" in reply, reply[:150])
-    check("پیام «در حال بررسی…» پاک شد", msg.placeholders[0].deleted == 1)
+        # ۲) پاسخ آماده‌ی داده (quick answer) هرگز ضمیمه نمی‌شود
+        for leak in ("⚖️", "ارائه‌ی این ترم", "حکم داده", "داده‌ی پایه", "پاسخ قطعی"):
+            check(f"نشت پاسخ داده‌محور («{leak}») ندارد", leak not in reply, reply[:200])
 
-    # مدلِ در دسترس نبود ⇒ تحلیل نمایش داده نمی‌شود، ولی داده‌ی قطعی می‌رسد
-    msg_junk = FakeMessage("استاد ایزدیخواه چطوره؟")
-    asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg_junk), context))
-    junk_reply = msg_junk.answers[-1]
-    check("تحلیل ناموفق دور ریخته شد", "پاسخ تحلیلی" not in junk_reply, junk_reply[:80])
-    check("کارت قطعی استاد رسید", "ارائه‌ی این ترم" in junk_reply)
-    bot._analyze_serialized = original_analyze
+        # ۳) شکست مدل ⇒ پیام صادقانه، بدون فهرست داده
+        msg2 = FakeMessage("استاد ایزدیخواه چطوره؟")
+        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg2), ctx))
+        off = msg2.answers[-1]
+        check("شکست مدل صادقانه گفته شد", prompts.MODEL_UNAVAILABLE_MESSAGE in off, off[:80])
+        check(
+            "پاسخ داده‌محور جای مدل ننشست",
+            "ایزدیخواه" not in off and "ارائه‌ی این ترم" not in off,
+            off[:160],
+        )
+        check("پاسخ کوتاه و قابل ارسال است", len(off) < 4000, str(len(off)))
 
-    # خطای مدل ⇒ پاسخ قطعی از خود دیتا (بدون تولید آزاد)
-    msg2 = FakeMessage("استاد ایزدیخواه چطوره؟")
-    llm.generate = lambda *a, **kw: (_ for _ in ()).throw(llm.LLMError("Ollama قطع است"))
-    asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg2), context))
-    off = msg2.answers[-1]
-    check(
-        "بدون مدل، پاسخ از داده‌های پروژه ساخته شد",
-        "ایزدیخواه" in off and "ارائه‌ی این ترم" in off,
-        off[:80],
-    )
-    check("به کاربر گفته شد که مدل نبود", "مدل محلی در دسترس نبود" in off)
-    check("پاسخ کوتاه و قابل ارسال است", len(off) < 4000, str(len(off)))
+        # ۴) پرسش خارج از آرشیو ⇒ پیام «داده‌ای پیدا نشد»
+        msg3 = FakeMessage("سیب زمینی چند؟")
+        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg3), ctx))
+        check(
+            "سوال بی‌ربط پیام «داده‌ای پیدا نشد» گرفت",
+            prompts.NO_DATA_MESSAGE in msg3.answers[-1],
+            msg3.answers[-1][:80],
+        )
 
-    # خطای مدل و سوال بی‌ربط ⇒ پیام راهنما (نه سکوت)
-    msg5 = FakeMessage("سیب زمینی چند؟")
-    asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg5), context))
-    check(
-        "سوال بی‌ربط بدون مدل پاسخ صریح گرفت",
-        msg5.answers and "پیدا نکردم" in msg5.answers[-1],
-        str(msg5.answers),
-    )
+        # ۵) در گروه، بدون منشن و بدون ریپلای، جواب نمی‌دهد
+        msg4 = FakeMessage("سلام بچه‌ها")
+        msg4.chat.type = "group"
+        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg4), ctx))
+        check("در گروه بدون منشن ساکت است", msg4.sent == [] and msg4.placeholders == [])
 
-    # در گروه، بدون منشن و بدون ریپلای، جواب نمی‌دهد
-    msg3 = FakeMessage("سلام بچه‌ها")
-    msg3.chat.type = "group"
-    asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg3), context))
-    check("در گروه بدون منشن ساکت است", msg3.sent == [] and msg3.placeholders == [])
-
-    # با منشن جواب می‌دهد (این بخش فقط دروازهٔ منشن در گروه را می‌سنجد)
-    bot.MODEL_SUMMARY = False
-    llm.generate = lambda *a, **kw: "سلام 👋"
-    msg4 = FakeMessage("@amoozeshbot سلام")
-    msg4.chat.type = "supergroup"
-    asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg4), context))
-    check(
-        "در گروه با منشن جواب می‌دهد",
-        bool(msg4.answers) and "نتوانستم پاسخ" not in msg4.answers[-1],
-        str(msg4.sent),
-    )
+        # ۶) با منشن جواب می‌دهد (این بخش فقط دروازهٔ منشن در گروه را می‌سنجد)
+        msg5 = FakeMessage("@amoozeshbot سلام")
+        msg5.chat.type = "supergroup"
+        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg5), ctx))
+        check(
+            "در گروه با منشن جواب می‌دهد",
+            bool(msg5.answers) and "نتوانستم پاسخ" not in msg5.answers[-1],
+            str(msg5.sent),
+        )
+    finally:
+        bot._analyze_serialized = original_analyze
 
 
 # ---------------------------------------------------------------- 3.7) حالت مدل
@@ -788,108 +764,46 @@ def test_deep_mode():
 
 
 def test_deep_end_to_end():
-    print("\n[۴.۱] مسیر تلگرامِ حالت مدل (دکمه و /deep)")
+    print("\n[۴.۱] مسیر /deep و دکمه‌ی تحلیل با API")
     import asyncio
+    import tempfile
     import types
 
+    import api_llm
     import EntekhabVahedBot as bot
-    import llm
-
-    original = llm.generate
-
-    class KeyedPlaceholder(FakePlaceholder):
-        def __init__(self, text, kwargs=None):
-            super().__init__(text)
-            self.kwargs = kwargs or {}
-
-    class KeyedMessage(FakeMessage):
-        async def reply_text(self, text, *a, **kw):
-            ph = KeyedPlaceholder(text, kw)
-            self.placeholders.append(ph)
-            self.sent.append(text)
-            return ph
-
-        async def edit_text(self, text, *a, **kw):
-            self.edited = text
-            return FakePlaceholder(text)
+    import quota
 
     analysis = (
         "نتیجه: غلامیان انتخاب کم‌ریسک‌تری است.\n• درست‌تر نمره می‌دهد.\n• تهرانیان بیشتر نقد شده است."
     )
-    import tempfile
+    calls = []
 
-    import api_llm
-    import quota
+    def fake_analyze(store, query, provider="local"):
+        calls.append(provider)
+        return {
+            "ok": True,
+            "text": analysis,
+            "reason": "ok",
+            "model_failed": False,
+            "provider": provider,
+            "model": "gemma3:4b" if provider == "local" else "api-model",
+            "elapsed": 1.0,
+            "meta": {"chars": 2500},
+        }
 
+    old_analyze = bot._analyze_serialized
     old_api_key = api_llm.API_KEY
+    old_cloud = api_llm.CLOUD_API_ENABLED
     old_quota = bot.QUOTA
-    old_model_ready = bot.MODEL_READY
-    # کلید واقعی و شمارنده‌ی واقعی را کنار می‌گذاریم تا نتیجه به محیط وابسته نباشد
-    api_llm.API_KEY = ""
+    bot._analyze_serialized = fake_analyze
     bot.QUOTA = quota.QuotaStore(
         path=os.path.join(tempfile.mkdtemp(prefix="quota-flow-"), "quotas.json"),
         persist_remote=False,
     )
+    ctx = types.SimpleNamespace(bot=types.SimpleNamespace(id=1, username="b"))
     try:
-        llm.generate = lambda messages, **kw: analysis
-
-        # ۱) پاسخ سریع + دکمه‌ی تحلیل
-        bot.MODEL_SUMMARY = False
-        bot.MODEL_READY = True
-        ctx = types.SimpleNamespace(bot=types.SimpleNamespace(id=1, username="b"))
-        msg = KeyedMessage("غلامیان یا تهرانیان؟")
-        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg), ctx))
-        last = msg.placeholders[-1]
-        check("پاسخ سریع بدون معطلی مدل آمد", llm.generate is not None)
-        markup = last.kwargs.get("reply_markup")
-        check("دکمه‌ی تحلیل زیر پاسخ سریع هست", markup is not None)
-        button = markup.inline_keyboard[0][0] if markup else None
-        check("برچسب دکمه روشن است", button and "تحلیل" in button.text, str(button))
-        check("callback_data کوتاه است", button and len(button.callback_data) < 64)
-        check("پاسخ سریع همان مقایسه‌ی داده است", "⚖️" in last.text, last.text[:40])
-
-        # ۲) کلیک روی دکمه
-        cq = FakeCallbackQuery(button.callback_data)
-        asyncio.run(bot.deep_callback(types.SimpleNamespace(callback_query=cq), ctx))
-        check("به کلیک دکمه پاسخ داده شد", cq.answered == 1)
-        check(
-            "پیام اول به «در حال تحلیل» تغییر کرد",
-            len(cq.edits) == 2 and "در حال تحلیل" in cq.edits[0],
-            str(cq.edits[:1]),
-        )
-        check(
-            "تحلیل بدون سانسور جایگزین شد",
-            "🔓 تحلیل بدون سانسور" in cq.edits[-1],
-            cq.edits[-1][:60],
-        )
-        check("خروجی، فهم مدل است نه فهرست داده", "کم‌ریسک‌تری" in cq.edits[-1])
-        check("داده‌ی پایه برای شفافیت ضمیمه شد", "📊 داده‌ی پایه" in cq.edits[-1])
-        check(
-            "حکم محاسبه‌شده از داده هم زیر تحلیل مدل می‌آید",
-            "🎯 حکم داده (بدون مدل)" in cq.edits[-1],
-            cq.edits[-1][-160:],
-        )
-
-        # دکمه در گروه نباید برای کاربر دیگری قابل مصرف باشد.
-        owner_token = bot.remember_query("غلامیان یا تهرانیان؟", 7)
-        cq_other = FakeCallbackQuery(f"deep:{owner_token}")
-        cq_other.from_user = types.SimpleNamespace(id=8)
-        asyncio.run(bot.deep_callback(types.SimpleNamespace(callback_query=cq_other), ctx))
-        check(
-            "کلیک‌کننده‌ی غیرمالک از تحلیل منع شد",
-            "کاربر دیگری" in cq_other.edits[-1],
-            cq_other.edits[-1],
-        )
-        check("کلیک غیرمجاز توکن مالک را حفظ کرد", owner_token in bot.PENDING)
-        bot.recall_query(owner_token, 7)
-
-        # ۳) ضربه‌ی دوم روی همان دکمه ⇒ منقضی، نه تحلیل دوباره
-        cq2 = FakeCallbackQuery(button.callback_data)
-        asyncio.run(bot.deep_callback(types.SimpleNamespace(callback_query=cq2), ctx))
-        check("ضربه‌ی دوم پیام منقضی گرفت", "منقضی" in cq2.edits[-1], cq2.edits[-1][:60])
-
-        # ۴) دستور /deep
-        msg_cmd = KeyedMessage("/deep غلامیان یا تهرانیان؟")
+        # ۱) دستور /deep همان مسیر مدل محلی است و سهمیه ندارد
+        msg_cmd = FakeMessage("/deep غلامیان یا تهرانیان؟")
         asyncio.run(
             bot.deep_command(
                 types.SimpleNamespace(message=msg_cmd),
@@ -899,75 +813,117 @@ def test_deep_end_to_end():
                 ),
             )
         )
+        deep_reply = msg_cmd.answers[-1]
+        check("/deep تحلیل محلی می‌دهد", "تحلیل مدل محلی" in deep_reply, deep_reply[:60])
+        check("‎/deep از مدل محلی استفاده کرد", calls[-1] == "local", str(calls))
         check(
-            "/deep مستقیم تحلیل می‌دهد",
-            "🔓 تحلیل بدون سانسور" in msg_cmd.placeholders[-1].text,
-            msg_cmd.placeholders[-1].text[:60],
+            "‎/deep سهمیه‌ی تحلیل ابری را کم نکرد",
+            bot.QUOTA.remaining(7, "api") == 1,
+            str(bot.QUOTA.remaining(7, "api")),
         )
 
-        # ۵) مدل خطا داد ⇒ صادقانه + پاسخ معتبر داده
-        def boom(*a, **kw):
-            raise llm.LLMError("Ollama قطع است")
+        # ۲) بدون کلید API، دکمه‌ی ابری ساخته نمی‌شود
+        api_llm.API_KEY = ""
+        api_llm.CLOUD_API_ENABLED = True
+        check("بدون کلید، دکمه‌ی API نیست", bot.api_keyboard("غلامیان یا تهرانیان؟", 7) is None)
 
-        llm.generate = boom
-        token = bot.remember_query("غلامیان یا تهرانیان؟")
-        cq3 = FakeCallbackQuery(f"deep:{token}")
-        asyncio.run(bot.deep_callback(types.SimpleNamespace(callback_query=cq3), ctx))
-        check("خطای مدل صادقانه گفته شد", "مدل در دسترس نبود" in cq3.edits[-1], cq3.edits[-1][:80])
-        check("پاسخ معتبر داده در همان پیام ماند", "⚖️" in cq3.edits[-1])
+        # ۳) با کلید، دکمه‌ی API زیر پاسخ می‌آید و با کلیک، تحلیل ابری اجرا می‌شود
+        api_llm.API_KEY = "test-key"
+        markup = bot.api_keyboard("غلامیان یا تهرانیان؟", 7)
+        button = markup.inline_keyboard[0][0] if markup else None
+        check("دکمه‌ی API ساخته شد", button is not None and "API" in button.text, str(button))
+        check("callback دکمه کوتاه است", button is not None and len(button.callback_data) < 64)
 
-        # ۶) حالت مدل خاموش ⇒ دکمه نباید بیاید
-        llm.generate = lambda *a, **kw: analysis
-        bot.MODEL_READY = False
-        msg_nb = KeyedMessage("استاد ابوالقاسمی")
-        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg_nb), ctx))
+        cq = FakeCallbackQuery(button.callback_data)
+        cq.from_user = types.SimpleNamespace(id=7)
+        asyncio.run(bot.api_callback(types.SimpleNamespace(callback_query=cq), ctx))
+        check("به کلیک دکمه پاسخ داده شد", cq.answered == 1)
+        check("پیام پیشرفت جای تحلیل را گرفت", len(cq.edits) == 2, str(cq.edits[:1]))
+        check("تحلیل با API نمایش داده شد", "تحلیل با API" in cq.edits[-1], cq.edits[-1][:80])
+        check("خروجی، فهم مدل است نه فهرست داده", "کم‌ریسک‌تری" in cq.edits[-1])
+        check("سهمیه‌ی API در پیام دیده می‌شود", "سهمیه‌ی امروز" in cq.edits[-1])
+        check("مسیر ابری صدا زده شد", calls[-1] == "api", str(calls))
         check(
-            "بدون مدل، دکمه نمایش داده نمی‌شود",
-            msg_nb.placeholders[-1].kwargs.get("reply_markup") is None,
+            "نشت پاسخ داده‌محور در مسیر ابری هم نیست",
+            "📊 داده‌ی پایه" not in cq.edits[-1] and "🎯 حکم داده" not in cq.edits[-1],
+            cq.edits[-1][-160:],
         )
 
-        # ۷) /deep بدون مدل ⇒ پاسخ سریع با توضیح
-        msg_off = KeyedMessage("/deep استاد ابوالقاسمی")
+        # دکمه در گروه نباید برای کاربر دیگری قابل مصرف باشد.
+        owner_token = bot.remember_query("غلامیان یا تهرانیان؟", 7)
+        cq_other = FakeCallbackQuery(f"api:{owner_token}")
+        cq_other.from_user = types.SimpleNamespace(id=8)
+        asyncio.run(bot.api_callback(types.SimpleNamespace(callback_query=cq_other), ctx))
+        check(
+            "کلیک‌کننده‌ی غیرمالک از تحلیل منع شد",
+            "کاربر دیگری" in cq_other.edits[-1],
+            cq_other.edits[-1],
+        )
+        check("کلیک غیرمجاز توکن مالک را حفظ کرد", owner_token in bot.PENDING)
+        bot.recall_query(owner_token, 7)
+
+        # ۴) ضربه‌ی دوم روی همان دکمه ⇒ منقضی، نه تحلیل دوباره
+        cq2 = FakeCallbackQuery(button.callback_data)
+        cq2.from_user = types.SimpleNamespace(id=7)
+        asyncio.run(bot.api_callback(types.SimpleNamespace(callback_query=cq2), ctx))
+        check("ضربه‌ی دوم پیام منقضی گرفت", "منقضی" in cq2.edits[-1], cq2.edits[-1][:60])
+
+        # ۵) خطای زیرساخت در مسیر ابری ⇒ صادقانه + برگشت سهمیه
+        def boom(store, query, provider="local"):
+            return {
+                "ok": False,
+                "text": "",
+                "reason": "سرویس API قطع است",
+                "model_failed": True,
+                "provider": provider,
+                "model": "api-model",
+                "elapsed": 0.1,
+                "meta": {},
+            }
+
+        bot._analyze_serialized = boom
+        bot.QUOTA.reset(7)
+        before = bot.QUOTA.remaining(7, "api")
+        token = bot.remember_query("غلامیان یا تهرانیان؟", 7)
+        cq3 = FakeCallbackQuery(f"api:{token}")
+        cq3.from_user = types.SimpleNamespace(id=7)
+        asyncio.run(bot.api_callback(types.SimpleNamespace(callback_query=cq3), ctx))
+        check("خطای API صادقانه گفته شد", "در دسترس نبود" in cq3.edits[-1], cq3.edits[-1][:80])
+        check(
+            "سهمیه‌ی درخواست ناموفق برگشت",
+            bot.QUOTA.remaining(7, "api") == before,
+            str(bot.QUOTA.remaining(7, "api")),
+        )
+        check("پاسخ داده‌محور جای تحلیل ننشست", "⚖️" not in cq3.edits[-1])
+
+        # ۶) دستور /api بدون کلید ⇒ پیام روشن، نه فهرست داده
+        bot._analyze_serialized = fake_analyze
+        api_llm.API_KEY = ""
+        msg_api = FakeMessage("/api غلامیان یا تهرانیان؟")
         asyncio.run(
-            bot.deep_command(
-                types.SimpleNamespace(message=msg_off),
+            bot.api_command(
+                types.SimpleNamespace(message=msg_api),
                 types.SimpleNamespace(
-                    args=["استاد", "ابوالقاسمی"], bot=types.SimpleNamespace(id=1, username="b")
+                    args=["غلامیان", "یا", "تهرانیان؟"],
+                    bot=types.SimpleNamespace(id=1, username="b"),
                 ),
             )
         )
-        off_text = msg_off.placeholders[-1].text
-        check(
-            "‎/deep بدون مدل پاسخ سریع می‌دهد",
-            "مدل محلیِ تحلیل بدون سانسور" in off_text,
-            off_text[:60],
-        )
-
-        # ۸) حتی با وجود کلید، مسیر ابری پیش‌فرض فعال نمی‌شود (ربات کاملاً محلی است)
-        api_llm.API_KEY = "test-key"
-        msg_api_only = KeyedMessage("استاد ابوالقاسمی")
-        asyncio.run(bot.handle_message(types.SimpleNamespace(message=msg_api_only), ctx))
-        only = msg_api_only.placeholders[-1].kwargs.get("reply_markup")
-        rows = only.inline_keyboard if only else []
-        check(
-            "با وجود کلید، دکمه‌ی API در حالت محلی نمایش داده نمی‌شود",
-            not api_llm.enabled() and rows == [],
-            str([[b.text for b in row] for row in rows]),
-        )
-        api_llm.API_KEY = ""
-        check("‎/deep بدون مدل داده را هم می‌آورد", "ابوالقاسمی" in off_text)
+        api_text = msg_api.placeholders[-1].text
+        check("‎/api بدون کلید پیام روشن داد", "تنظیم نشده" in api_text, api_text[:80])
+        check("‎/api بی‌کلید فهرست داده نمی‌فرستد", "⚖️" not in api_text)
     finally:
-        llm.generate = original
+        bot._analyze_serialized = old_analyze
         api_llm.API_KEY = old_api_key
+        api_llm.CLOUD_API_ENABLED = old_cloud
         bot.QUOTA = old_quota
-        bot.MODEL_READY = old_model_ready
 
 
 # ---------------------------------------------------------------- 5) گردش‌کارها
 
 
 def test_workflows():
-    print("\n[۵] گردش‌کارهای Actions (ربات همیشه بالا، مدل محلی اختیاری)")
+    print("\n[۵] گردش‌کارهای Actions (مدل محلی gemma3:4b، آماده‌سازی اجباری)")
     import pathlib
 
     yml = pathlib.Path(".github/workflows/bot.yml").read_text(encoding="utf-8")
@@ -976,18 +932,20 @@ def test_workflows():
         "اجرای ربات به runner شخصی گره نخورده است",
         "runs-on: [self-hosted, amoozesh-bot]" not in yml,
     )
+    check("مدل محلی gemma3:4b تنظیم شده", "MODEL_NAME: gemma3:4b" in yml)
     check(
-        "مدل محلی Qwen3-8B برای تحلیل خودکار تنظیم شده",
-        "MODEL_NAME: hf.co/Qwen/Qwen3-8B-GGUF:Q4_K_M" in yml,
+        "پرچم قدیمیِ پاسخ داده‌محور حذف شده",
+        "MODEL_SUMMARY" not in yml and "DEEP_MODE" not in yml,
     )
-    check(
-        "تحلیل مدل برای هر پیام به‌طور پیش‌فرض فعال است",
-        'MODEL_SUMMARY: "1"' in yml,
-    )
-    check("تحلیل بدون سانسور به مدل محلی محدود است", 'UNCENSORED_LOCAL_ONLY: "1"' in yml)
+    check("تحلیل محلی هرگز بی‌صدا به API نمی‌رود", 'UNCENSORED_LOCAL_ONLY: "1"' in yml)
     check("هیچ کلید API ابری به ربات داده نمی‌شود", "OPENROUTER_API_KEY" not in yml)
     check("مدل محلی برای اجراهای بعدی cache می‌شود", "actions/cache@v4" in yml)
-    check("تست آفلاین مسیر را نمی‌بندد (ربات همیشه بالا می‌آید)", "continue-on-error: true" in yml)
+    check(
+        "کلید کش به مدل gemma3:4b گره خورده است",
+        "ollama-gemma3-4b-" in yml,
+        "کلید کش مدل دیگری را تحویل می‌دهد",
+    )
+    check("تست آفلاین مسیر را نمی‌بندد", "continue-on-error: true" in yml)
     check(
         "زنجیره‌ی بی‌وقفه + cron پشتیبان تنظیم شده",
         "'*/15 * * * *'" in yml and "gh workflow run bot.yml --ref main" in yml,
@@ -997,17 +955,22 @@ def test_workflows():
         "آماده‌سازی مدل از اسکریپت دائمی runner استفاده می‌کند",
         "bash scripts/ensure_ollama_model.sh" in yml,
     )
-    check(
-        "مرحله‌ی مدل اختیاری است و نبودش ربات را متوقف نمی‌کند",
-        "ensure_ollama_model.sh" in yml and "continue-on-error: true" in yml,
-    )
+    prepare = yml.split("- name: Prepare local AI model")[-1].split("- name:")[0]
+    check("مرحله‌ی آماده‌سازی مدل دیگر اختیاری نیست", "continue-on-error" not in prepare)
 
     helper = pathlib.Path("scripts/ensure_ollama_model.sh").read_text(encoding="utf-8")
     check("پیش از دانلود، وجود مدل بررسی می‌شود", 'ollama show "$MODEL_NAME"' in helper)
+    check("مدل پیش‌فرض اسکریپت gemma3:4b است", "MODEL_NAME:-gemma3:4b" in helper)
     check(
         "حافظه و دیسک runner بررسی می‌شوند", "MIN_MEMORY_GIB" in helper and "MIN_DISK_GIB" in helper
     )
     check("مدل فقط یک‌بار دانلود می‌شود", 'ollama pull "$MODEL_NAME"' in helper)
+    check(
+        "مدل پس از دانلود در حافظه گرم می‌شود",
+        "/api/generate" in helper and "keep_alive" in helper,
+        "بدون گرم‌کردن، اولین پرسش کاربر معطل بارگذاری وزن‌ها می‌ماند",
+    )
+    check("نتیجه‌ی بارگذاری بررسی می‌شود", "/api/ps" in helper)
 
     for name in ("model-check.yml", "deep-check.yml"):
         text = pathlib.Path(f".github/workflows/{name}").read_text(encoding="utf-8")
@@ -1264,139 +1227,121 @@ def test_quota():
 
 
 def test_rate_limits_in_bot():
-    print("\n[۳.۹۵] دکمه‌ها و سهمیه در ربات")
+    print("\n[۳.۹۵] دکمه و سهمیه‌ی تحلیل ابری")
     import asyncio
     import tempfile
     import types
 
     import api_llm
     import EntekhabVahedBot as bot
-    import llm
     import quota
 
     with tempfile.TemporaryDirectory() as tmp:
         old_quota = bot.QUOTA
         old_api_key = api_llm.API_KEY
         old_cloud_enabled = api_llm.CLOUD_API_ENABLED
-        old_model_ready = bot.MODEL_READY
         bot.QUOTA = quota.QuotaStore(path=os.path.join(tmp, "quotas.json"), persist_remote=False)
         api_llm.API_KEY = "test-key"
-        bot.MODEL_READY = True
         try:
-            # حالت پیش‌فرض ربات کاملاً محلی است؛ حتی با وجود کلید، API دیده نمی‌شود.
+            # پیش‌فرض ربات کاملاً محلی است؛ حتی با وجود کلید، API دیده نمی‌شود.
             api_llm.CLOUD_API_ENABLED = False
-            local_markup = bot.deep_keyboard("غلامیان یا تهرانیان؟", 77)
-            local_rows = local_markup.inline_keyboard if local_markup else []
             check(
-                "پیش‌فرض: فقط دکمه‌ی مدل محلی ساخته می‌شود",
-                len(local_rows) == 1 and local_rows[0][0].callback_data.startswith("deep:"),
-                str(local_markup),
+                "پیش‌فرض: دکمه‌ی API ساخته نمی‌شود",
+                bot.api_keyboard("غلامیان یا تهرانیان؟", 77) is None,
             )
 
-            # مسیر قدیمی API فقط با فعال‌سازی صریح تست می‌شود.
             api_llm.CLOUD_API_ENABLED = True
-            markup = bot.deep_keyboard("غلامیان یا تهرانیان؟", 77)
+            markup = bot.api_keyboard("غلامیان یا تهرانیان؟", 77)
+            check("با فعال‌سازی صریح، دکمه‌ی API ساخته شد", markup is not None, str(markup))
+            api_label = markup.inline_keyboard[0][0].text
+            check("دکمه‌ی API سهمیه را نشان می‌دهد", "۱ از ۱" in api_label, api_label)
             check(
-                "با فعال‌سازی صریح، دو دکمه ساخته شد (مدل + API)",
-                markup and len(markup.inline_keyboard) == 2,
-                str(markup),
-            )
-            deep_label = markup.inline_keyboard[0][0].text
-            api_label = markup.inline_keyboard[1][0].text
-            check("دکمه‌ی مدل سهمیه را نشان می‌دهد", "۳ از ۳" in deep_label, deep_label)
-            check("دکمه‌ی API سهمیه‌ی خودش را نشان می‌دهد", "۱ از ۱" in api_label, api_label)
-            check(
-                "callback دکمه‌ها کوتاه و تفکیک‌شده‌اند",
-                markup.inline_keyboard[0][0].callback_data.startswith("deep:")
-                and markup.inline_keyboard[1][0].callback_data.startswith("api:")
-                and all(len(row[0].callback_data) < 64 for row in markup.inline_keyboard),
+                "callback دکمه کوتاه است",
+                markup.inline_keyboard[0][0].callback_data.startswith("api:")
+                and len(markup.inline_keyboard[0][0].callback_data) < 64,
             )
 
-            # مصرف کامل مدل ⇒ برچسب صفر
-            for _ in range(3):
-                bot.QUOTA.consume(77, "deep")
-            after = bot.deep_keyboard("غلامیان یا تهرانیان؟", 77)
+            # مصرف کامل سهمیه ⇒ برچسب صفر و پیام روشن
+            bot.QUOTA.consume(77, "api")
+            after = bot.api_keyboard("غلامیان یا تهرانیان؟", 77)
             check(
-                "دکمه‌ی مدل بعد از اتمام ۰ از ۳ نشان می‌دهد",
-                "۰ از ۳" in after.inline_keyboard[0][0].text,
+                "دکمه‌ی API بعد از اتمام ۰ از ۱ نشان می‌دهد",
+                "۰ از ۱" in after.inline_keyboard[0][0].text,
                 after.inline_keyboard[0][0].text,
             )
 
-            # کلیک روی دکمه‌ی بی‌سهمیه ⇒ پیام روشن
             token = bot.remember_query("غلامیان یا تهرانیان؟", 77)
-            cq = FakeCallbackQuery(f"deep:{token}")
+            cq = FakeCallbackQuery(f"api:{token}")
             cq.from_user = types.SimpleNamespace(id=77)
             asyncio.run(
-                bot.deep_callback(types.SimpleNamespace(callback_query=cq), types.SimpleNamespace())
+                bot.api_callback(types.SimpleNamespace(callback_query=cq), types.SimpleNamespace())
             )
             check(
                 "سهمیه‌ی تمام‌شده با پیام روشن گفته می‌شود",
                 "سهمیه‌ی امروزت" in cq.edits[-1],
                 cq.edits[-1][:80],
             )
-            check("به گزینه‌ی دیگر ارجاع می‌دهد", "API" in cq.edits[-1])
+            check("به مسیر بی‌سهمیه‌ی محلی ارجاع می‌دهد", "مدل محلی" in cq.edits[-1])
 
-            # سهمیه‌ی API مصرف‌شده ⇒ پیام آن هم پیام درست بدهد
-            bot.QUOTA.consume(77, "api")
-            token_api = bot.remember_query("غلامیان یا تهرانیان؟", 77)
-            cq_api = FakeCallbackQuery(f"api:{token_api}")
-            cq_api.from_user = types.SimpleNamespace(id=77)
-            asyncio.run(
-                bot.api_callback(
-                    types.SimpleNamespace(callback_query=cq_api), types.SimpleNamespace()
-                )
-            )
-            check("سهمیه‌ی API هم گارد دارد", "سهمیه‌ی امروزت" in cq_api.edits[-1])
-
-            # خطای زیرساخت ⇒ سهمیه برمی‌گردد (برای تست مدل محلی، مسیر API خاموش)
-            api_llm.CLOUD_API_ENABLED = False
+            # خطای زیرساخت ⇒ سهمیه برمی‌گردد
             bot.QUOTA.reset(88)
-            original_generate = llm.generate
 
-            def boom(*a, **kw):
-                raise llm.LLMError("Ollama قطع است")
+            def boom(store, query, provider="api"):
+                return {
+                    "ok": False,
+                    "text": "",
+                    "reason": "سرویس API قطع است",
+                    "model_failed": True,
+                    "provider": provider,
+                    "model": "api-model",
+                    "elapsed": 0.1,
+                    "meta": {},
+                }
 
-            llm.generate = boom
+            original_analyze = bot._analyze_serialized
+            bot._analyze_serialized = boom
             try:
-                asyncio.run(
-                    bot.run_deep(
-                        bot.STORE,
-                        "غلامیان یا تهرانیان؟",
-                        provider="deep" if False else "local",
-                        user_id=88,
-                    )
-                )
+                asyncio.run(bot.run_api_analysis(bot.STORE, "غلامیان یا تهرانیان؟", user_id=88))
             finally:
-                llm.generate = original_generate
+                bot._analyze_serialized = original_analyze
             check(
                 "خطای مدل سهمیه را مصرف نمی‌کند",
-                bot.QUOTA.remaining(88, "deep") == 3,
-                str(bot.QUOTA.remaining(88, "deep")),
+                bot.QUOTA.remaining(88, "api") == 1,
+                str(bot.QUOTA.remaining(88, "api")),
             )
 
             # اجرای موفق سهمیه را کم می‌کند
-            llm.generate = lambda *a, **kw: (
-                "نتیجه: غلامیان انتخاب کم‌ریسک‌تری است.\n"
-                "• چند نفر می‌گویند درست‌تر نمره می‌دهد.\n"
-                "• تهرانیان نقد بیشتری گرفته است."
-            )
+            bot._analyze_serialized = lambda store, query, provider="api": {
+                "ok": True,
+                "text": (
+                    "نتیجه: غلامیان انتخاب کم‌ریسک‌تری است.\n"
+                    "• چند نفر می‌گویند درست‌تر نمره می‌دهد.\n"
+                    "• تهرانیان نقد بیشتری گرفته است."
+                ),
+                "reason": "ok",
+                "model_failed": False,
+                "provider": provider,
+                "model": "api-model",
+                "elapsed": 1.0,
+                "meta": {"chars": 2000},
+            }
             try:
                 text = asyncio.run(
-                    bot.run_deep(bot.STORE, "غلامیان یا تهرانیان؟", provider="local", user_id=88)
+                    bot.run_api_analysis(bot.STORE, "غلامیان یا تهرانیان؟", user_id=88)
                 )
             finally:
-                llm.generate = original_generate
+                bot._analyze_serialized = original_analyze
             check(
                 "اجرای موفق یک واحد از سهمیه کم کرد",
-                bot.QUOTA.remaining(88, "deep") == 2,
-                str(bot.QUOTA.remaining(88, "deep")),
+                bot.QUOTA.remaining(88, "api") == 0,
+                str(bot.QUOTA.remaining(88, "api")),
             )
             check("سهمیه‌ی باقی‌مانده در پاسخ دیده می‌شود", "سهمیه‌ی امروز" in text, text[-120:])
+            check("پاسخ ابری فهرست داده ندارد", "داده‌ی پایه" not in text and "⚖️" not in text)
         finally:
             bot.QUOTA = old_quota
             api_llm.API_KEY = old_api_key
             api_llm.CLOUD_API_ENABLED = old_cloud_enabled
-            bot.MODEL_READY = old_model_ready
 
 
 # ---------------------------------------------------------------- 3.96) مجموعه‌ی طلایی
@@ -1475,12 +1420,10 @@ def test_always_reply_guards():
 
     import EntekhabVahedBot as bot
 
-    old_summary = bot.MODEL_SUMMARY
     old_baseline = bot.PENDING_BASELINE
     old_drop = bot.DROP_PENDING
     old_after = bot.REPLACEMENT_AFTER_SECONDS
     try:
-        bot.MODEL_SUMMARY = False
         ctx = types.SimpleNamespace(bot=types.SimpleNamespace(id=1, username="amoozeshbot"))
 
         # الف) خطای داخل build_context ⇒ on_error پیام جایگزین می‌فرستد (سکوت = خطا)
@@ -1536,7 +1479,6 @@ def test_always_reply_guards():
         # د) DROP_PENDING پیش‌فرض خاموش است
         check("پیش‌فرض: پیام صف دور ریخته نمی‌شود", bot.DROP_PENDING is False)
     finally:
-        bot.MODEL_SUMMARY = old_summary
         bot.PENDING_BASELINE = old_baseline
         bot.DROP_PENDING = old_drop
         bot.REPLACEMENT_AFTER_SECONDS = old_after

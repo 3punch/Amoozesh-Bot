@@ -24,8 +24,8 @@ def test_unexpected_analysis_exception_refunds_quota(monkeypatch: Any) -> None:
     monkeypatch.setattr(bot, "QUOTA", quota)
     monkeypatch.setattr(bot.deep, "analyze", fail_analysis)
 
-    response = asyncio.run(bot.run_deep(store=None, query="test", provider="local", user_id=901))
+    response = asyncio.run(bot.run_api_analysis(store=None, query="test", user_id=901))
 
-    assert quota.refunded == [(901, "deep")]
+    assert quota.refunded == [(901, "api")]
     assert "موقتاً در دسترس نیست" in response
     assert "temporary provider failure" not in response

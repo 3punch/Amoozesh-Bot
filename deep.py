@@ -593,6 +593,7 @@ def analyze(store, query: str, provider: str = "local") -> dict:
             "ok": False,
             "text": "",
             "reason": "برای این پرسش داده‌ای پیدا نشد",
+            "no_data": True,
             "model_failed": False,
             "elapsed": 0.0,
             "meta": meta,

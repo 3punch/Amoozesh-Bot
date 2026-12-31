@@ -13,7 +13,7 @@ on:
       models:
         description: 'مدل‌ها با کاما جدا شوند'
         required: false
-        default: 'inkling-2-mini'
+        default: 'gemma3:4b'
 
 permissions:
   contents: read
@@ -46,11 +46,11 @@ jobs:
       - name: Install and start Ollama if needed
         run: bash scripts/ensure_ollama_model.sh
         env:
-          MODEL_NAME: inkling-2-mini
+          MODEL_NAME: gemma3:4b
 
       - name: Run benchmark
         env:
-          MODELS: ${{ inputs.models || 'inkling-2-mini' }}
+          MODELS: ${{ inputs.models || 'gemma3:4b' }}
         run: |
           IFS=',' read -ra list <<< "$MODELS"
           python bench.py --models "${list[@]}" --report reports/model-bench.md

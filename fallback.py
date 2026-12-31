@@ -1375,7 +1375,6 @@ def verify_model_text(text: str, context: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-OFFLINE_NOTE = "\n\n_(مدل محلی در دسترس نبود؛ این پاسخ مستقیم از داده‌های پروژه ساخته شد.)_"
 
 # سازگاری با نسخه‌های قبلی
 professor_card = professor_answer
