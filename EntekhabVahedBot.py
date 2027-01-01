@@ -367,10 +367,15 @@ def compose_answer(result: dict) -> str:
     """پیام کاربر از نتیجه‌ی تحلیل مدل محلی.
 
     پاسخ داده‌محور (quick answer) عمداً اینجا وجود ندارد: اگر مدل جواب نداد،
-    کاربر دلیلش را می‌شنود، نه فهرست داده را.
+    کاربر دلیلش را می‌شنود، نه فهرست داده را. استثناهای صریحِ دقت:
+    - حقیقت رسمی درس (پیش‌نیاز/واحد/تاریخ امتحان) از جدول می‌آید، نه مدل؛
+    - سوال روشن‌سازی و خودداری صادقانه بدون مدل ساخته می‌شوند و همان‌طور
+      که هستند فرستاده می‌شوند (برچسب «تحلیل مدل» روی آن‌ها نمی‌خورد).
     """
     text = (result.get("text") or "").strip()
     if result.get("ok") and text:
+        if result.get("clarification") or result.get("abstained") or result.get("structured"):
+            return text
         model = result.get("model") or llm.MODEL_NAME
         return f"🤖 تحلیل مدل محلی ({model})\n\n{text}"
 
@@ -385,6 +390,15 @@ def compose_api_text(result: dict, user_id=None) -> str:
     """متن پیام تحلیل ابری: تحلیل API یا شفاف‌سازی شکست (بدون پاسخ داده‌محور)."""
     text = (result.get("text") or "").strip()
     if result.get("ok") and text:
+        # روشن‌سازی/خودداری/حقیقت رسمی بدون درخواست API ساخته می‌شوند؛
+        # نه برچسب API می‌گیرند و نه سهمیه مصرف می‌کنند.
+        if not result.get("model_called", True):
+            if user_id is not None:
+                QUOTA.refund(user_id, "api")
+                log.info(
+                    "سهمیه‌ی API برگشت خورد؛ پاسخی بدون فراخوانی مدل ساخته شد (کاربر %s).", user_id
+                )
+            return text
         lines = [f"{API_BUTTON} ({result.get('model') or api_llm.model_label()})", "", text]
         if user_id is not None:
             lines.extend(["", f"🎟 سهمیه‌ی امروز: {quota_line(user_id)}"])
@@ -481,12 +495,17 @@ async def answer_locally(message, question: str) -> str:
     """
     placeholder = await _try_reply(message, PROGRESS_TEXT["local"].format(model=llm.MODEL_NAME))
     result = await _analyze_local(STORE, question)
+    meta = result.get("meta") or {}
+    claims = meta.get("claim_rag") or {}
     log.info(
-        "پاسخ مدل محلی: ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر",
+        "پاسخ مدل محلی: ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر | ادعا %s تعارض %s منابع %s",
         result.get("ok"),
         result.get("reason"),
         result.get("elapsed", 0),
-        (result.get("meta") or {}).get("chars"),
+        meta.get("chars"),
+        claims.get("claims", 0),
+        claims.get("conflicts", 0),
+        claims.get("sources", []),
     )
     answer = compose_answer(result)
     await _replace_or_send(message, placeholder, answer)
@@ -652,6 +671,40 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             log.exception("ارسال پیام جایگزین هم ناموفق بود.")
 
 
+def _chat_memory(context) -> dict:
+    """حافظه‌ی سبک گفتگو (per-chat، در RAM): فقط آخرین استادِ نام‌برده."""
+    memory = getattr(context, "chat_data", None)
+    if memory is None:
+        memory = getattr(context, "user_data", None)
+    if memory is None:
+        memory = {}
+    return memory
+
+
+def _resolve_question(user_text: str, context) -> str:
+    """پرسش پیگیری («غیابش چطوره؟») را به استادِ همین گفتگو وصل می‌کند.
+
+    فقط وقتی پرسش نام صریح ندارد، اشاره‌ی ضمیر دارد و آخرین استادِ نام‌برده
+    تازه است (۱۰ دقیقه). در غیر این صورت متن دست‌نخورده می‌ماند و مسیر
+    روشن‌سازیِ deep از حدس‌زدن درباره‌ی شخص اشتباه جلوگیری می‌کند.
+    """
+    try:
+        memory = _chat_memory(context)
+        last = memory.get("last_professor") or {}
+        names = deep._names_in_query(STORE, user_text)
+        if names:
+            memory["last_professor"] = {"name": names[0], "ts": time.time()}
+            return user_text
+        reference = deep.followup_reference(STORE, user_text, last.get("name"), last.get("ts"))
+        if reference:
+            log.info("پرسش پیگیری به استاد «%s» از حافظه‌ی گفتگو وصل شد.", reference)
+            return f"درباره‌ی استاد {reference}: {user_text}"
+    except Exception as exc:
+        # حافظه‌ی گفتگو فقط تقویت است؛ خطایش نباید مسیر اصلی پاسخ را عوض کند.
+        log.warning("وصل‌کردن پرسش پیگیری ناموفق بود؛ متن اصلی تحلیل می‌شود: %s", exc)
+    return user_text
+
+
 async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_text = update.message.text.strip()
     # حذف منشن ربات از متن سوال، تا در جست‌وجوی کلیدواژه‌ای نویز نسازد
@@ -659,6 +712,8 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
         user_text = user_text.replace(f"@{context.bot.username}", " ").strip()
     if not user_text:
         return
+
+    question = _resolve_question(user_text, context)
 
     placeholder = await _try_reply(update.message, "در حال بررسی…")
     try:
@@ -674,20 +729,25 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
         reaction_emoji = reactions.reaction_for_query(STORE, user_text, facts)
         await _react_to_message(update.message, context.bot, reaction_emoji)
 
-    result = await _analyze_local(STORE, user_text)
+    result = await _analyze_local(STORE, question)
+    meta = result.get("meta") or {}
+    claims = meta.get("claim_rag") or {}
     log.info(
-        "سوال: %s | ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر",
+        "سوال: %s | ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر | ادعا %s تعارض %s منابع %s",
         user_text[:60],
         result.get("ok"),
         result.get("reason"),
         result.get("elapsed", 0),
-        (result.get("meta") or {}).get("chars"),
+        meta.get("chars"),
+        claims.get("claims", 0),
+        claims.get("conflicts", 0),
+        claims.get("sources", []),
     )
     answer = compose_answer(result)
 
     # دکمه‌ی ابری فقط زیر پاسخ واقعی می‌آید، نه زیر پیام‌های وضعیت.
     user = getattr(update.message, "from_user", None)
-    keyboard = api_keyboard(user_text, getattr(user, "id", None)) if result.get("ok") else None
+    keyboard = api_keyboard(question, getattr(user, "id", None)) if result.get("ok") else None
     await _replace_or_send(update.message, placeholder, answer, reply_markup=keyboard)
     if facts and reaction_emoji in memes.FUNNY_REACTIONS:
         await _send_meme(update.message, user_text, reaction_emoji)

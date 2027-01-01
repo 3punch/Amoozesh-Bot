@@ -1118,6 +1118,143 @@ def courses_answer(store, rows: list, query: str = "") -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- حقایق رسمی درس
+# پیش‌نیاز/واحد/تاریخ امتحان «حقیقت رسمی»اند و باید از جدول بیایند، نه از مدل.
+
+PREREQ_ASK_RE = re.compile(r"پیش\s*نیاز|پیشنیاز")
+# فقط پرسشِ «زمان/تاریخ» امتحان؛ «امتحان چطوره/سخت میگیره» تجربه می‌خواهد نه تاریخ.
+EXAM_DATE_ASK_RE = re.compile(
+    r"(?:امتحان|آزمون).{0,40}(?:کی|کیه|تاریخ|زمان|ساعت|چه موقع)"
+    r"|(?:کی|تاریخ|زمان|ساعت|چه موقع).{0,40}(?:امتحان|آزمون)"
+)
+MIDTERM_RE = re.compile(r"میان\s*ترم")
+
+
+def _ambiguous_course_names(store, kws: list[str]) -> list[str]:
+    """نام‌های درسی که پرسش بدون شماره/مشخص‌کننده به چندتایشان می‌خورد.
+
+    «کارآموزی چند واحده؟» وقتی هم کارآموزی ۱ هست و هم ۲، نباید بی‌صدا به
+    یکی تعبیر شود؛ کل جدول سنجیده می‌شود، نه فقط ردیف‌های برگشتی بازیابی.
+    """
+    if store.courses is None or not kws:
+        return []
+    names: dict[str, str] = {}
+    for raw in store.courses.get("نام درس", []):
+        norm = normalize(str(raw))
+        if norm:
+            names.setdefault(norm, _cell(raw))
+    course_kws = [kw for kw in kws if any(kw in norm for norm in names)]
+    if not course_kws:
+        return []
+    matched = [orig for norm, orig in names.items() if all(kw in norm for kw in course_kws)]
+    return matched if len(matched) > 1 else []
+
+
+def official_facts_answer(store, query: str) -> tuple[str, str] | None:
+    """پاسخ ساختاریافته به پرسش پیش‌نیاز/واحد/تاریخ امتحان، فقط از جدول دروس.
+
+    خروجی: (متن، نوع) که نوع «structured» یا «clarification» است؛ None اگر
+    پرسش از این جنس نیست یا درسی در جدول پیدا نشد (مسیر مدل ادامه می‌یابد).
+    """
+    nq = normalize(query)
+    # واحد را مستقیم بسنج: _wants_of گاهی «ازما» را در نام درس («آزمایشی»)
+    # می‌بیند و پرسش واحد را «امتحان» می‌پندارد؛ مسیر رسمی نباید آن‌طور شود.
+    asks_units = bool(UNITS_ASK_RE.search(nq))
+    asks_prereq = bool(PREREQ_ASK_RE.search(nq))
+    asks_exam_date = bool(EXAM_DATE_ASK_RE.search(nq)) and not MIDTERM_RE.search(nq)
+    if not (asks_prereq or asks_units or asks_exam_date):
+        return None
+    kws = store.keywords(query)
+    rows = store.match_courses(kws)
+    if not rows:
+        # حقیقت رسمیِ درسِ حل‌نشده نباید به مدل واگذار شود؛ به‌جای حدس، نام دقیق
+        # درس خواسته می‌شود (روشن‌سازی). این جلوی پاسخ‌سازی مدل درباره‌ی پیش‌نیاز/
+        # واحد/زمان امتحانِ درسی که در جدول نیست را می‌گیرد.
+        return (
+            "❓ نام این درس را در جدول رسمی این ترم پیدا نکردم.\n"
+            "نام دقیق درس (با شماره‌اش) را بنویس تا پیش‌نیاز/واحد/زمان امتحان را از جدول رسمی بگویم.",
+            "clarification",
+        )
+
+    # ابهام نام درس را در کل جدول بسنج، نه فقط ردیف‌های برگشتی: «کارآموزی»
+    # بدون شماره نباید بی‌صدا به «کارآموزی ۱» تعبیر شود وقتی «کارآموزی ۲» هم هست.
+    ambiguous = _ambiguous_course_names(store, kws)
+    if ambiguous:
+        listed = "\n".join(f"• {n}" for n in ambiguous[:6])
+        return (
+            "❓ چند درس با این نام در جدول این ترم هست؛ کدام را می‌پرسی؟\n"
+            f"{listed}\nنام دقیق درس (با شماره‌اش) را بنویس تا از جدول رسمی جواب بدهم.",
+            "clarification",
+        )
+
+    names: list[str] = []
+    for row in rows:
+        name = _cell(row.get("نام درس"))
+        if name and name not in names:
+            names.append(name)
+    if len(names) > 1:
+        listed = "\n".join(f"• {n}" for n in names[:6])
+        return (
+            "❓ چند درس با این نام در جدول این ترم هست؛ کدام را می‌پرسی؟\n"
+            f"{listed}\nنام دقیق درس (با شماره‌اش) را بنویس تا از جدول رسمی جواب بدهم.",
+            "clarification",
+        )
+
+    name = names[0]
+    same = [r for r in rows if _cell(r.get("نام درس")) == name]
+    lines: list[str] = []
+
+    if asks_prereq:
+        variants: dict[str, list[str]] = {}
+        for row in same:
+            prereq = _cell(row.get("پیشنیاز درس"))
+            if prereq:
+                variants.setdefault(prereq, []).append(_cell(row.get("استاد")))
+        if not variants:
+            lines.append(f"🎯 نتیجه: در جدول رسمی برای «{name}» پیش‌نیازی ثبت نشده است.")
+        elif len(variants) == 1:
+            prereq = next(iter(variants))
+            lines.append(f"🎯 نتیجه: پیش‌نیاز «{name}» در جدول رسمی «{prereq}» است.")
+        else:
+            lines.append(f"🎯 نتیجه: پیش‌نیاز «{name}» در ارائه‌های این ترم یکسان نیست:")
+            for prereq, professors in variants.items():
+                who = "، ".join(p for p in professors if p) or "ارائه‌ی ثبت‌شده"
+                lines.append(f"• {who}: «{prereq}»")
+
+    if asks_units:
+        units = {format_units(r) for r in same}
+        units.discard("")
+        if not units:
+            lines.append(f"🎯 نتیجه: تعداد واحد «{name}» در جدول رسمی ثبت نشده است.")
+        elif len(units) == 1:
+            lines.append(f"🎯 نتیجه: «{name}» {next(iter(units))} است.")
+        else:
+            lines.append(f"🎯 نتیجه: واحد «{name}» در ارائه‌های این ترم یکسان نیست:")
+            for row in same:
+                unit = format_units(row)
+                if unit:
+                    lines.append(f"• {_cell(row.get('استاد'))}: {unit}")
+
+    if asks_exam_date:
+        exams = {format_exam(r.get("زمان امتحان")) for r in same}
+        exams.discard("")
+        if not exams:
+            lines.append(f"🎯 نتیجه: زمان امتحان «{name}» در جدول رسمی ثبت نشده است.")
+        elif len(exams) == 1:
+            lines.append(f"🎯 نتیجه: امتحان «{name}» {next(iter(exams))} برگزار می‌شود.")
+        else:
+            lines.append(f"🎯 نتیجه: زمان امتحان «{name}» بین ارائه‌ها فرق دارد:")
+            for row in same:
+                exam = format_exam(row.get("زمان امتحان"))
+                if exam:
+                    lines.append(f"• {_cell(row.get('استاد'))}: {exam}")
+
+    if not lines:
+        return None
+    lines.append(f"📚 منبع: جدول رسمی ارائه‌ی دروس همین ترم ({_fa(len(same))} ارائه).")
+    return ("\n".join(lines), "structured")
+
+
 # پرسش‌های «گفت‌وگو»یی که پاسخ داده ندارند: راهنمای ربات، نه «پیدا نکردم».
 HELP_RE = re.compile(
     # «کاربرد» و «کار» واژه‌ی آغازینِ نام درس هم هستند («کاربرد کامپیوتر…»)،

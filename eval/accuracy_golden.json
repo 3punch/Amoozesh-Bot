@@ -1,0 +1,694 @@
+{
+  "note": "مجموعه‌ی طلایی دقت — داده‌ی کاملاً ساختگی (نام استاد/درس/پیام واقعی نیست). هر مورد: پرسش + مسیر مورد انتظار + چیزهایی که باید/نباید در پاسخ و زمینه باشد. چهار بُعد سنجیده می‌شود: درستی واقعی، ربط شاهد، ادعای بی‌پشتوانه، رفتار خودداری. اجرا: python scripts/eval_accuracy.py",
+  "synthetic": {
+    "professors": {
+      "آرش نمونه‌پور": [
+        "نمره دهی آرش نمونه‌پور منصفانه بود و ارفاق داشت",
+        "آرش نمونه‌پور آخر ترم نمره کم داد و سختگیر بود",
+        "حضور غیاب آرش نمونه‌پور جدی بود و هر جلسه اسم می‌خواند",
+        "نمره بهار آزمایشی از آرش نمونه‌پور بهتر بود برام"
+      ],
+      "بهار آزمایشی": [
+        "امتحان بهار آزمایشی از جزوه بود و سوال‌ها روشن بود",
+        "تدریس بهار آزمایشی عالی و مسلط بود"
+      ],
+      "پویا ساختگی": [
+        "تدریس پویا ساختگی خوب و روان بود"
+      ],
+      "پویا نمایشی": [
+        "نمره دهی پویا نمایشی راحت بود"
+      ],
+      "سینا قدیمی": [
+        "تدریس سینا قدیمی خوب بود و کلاسش آرام بود"
+      ],
+      "نیما پرسشی": [
+        "تدریس نیما پرسشی خوب بود"
+      ]
+    },
+    "courses": [
+      {
+        "نام درس": "درس آزمایشی الف",
+        "استاد": "بهار آزمایشی",
+        "زمان‌بندی تشکیل کلاس": "شنبه از 10:00 تا 12:00",
+        "ورودی مجاز به اخذ": "تمامی ورودی ها",
+        "تعداد واحد نظری": 3,
+        "تعداد واحد عملی": 1,
+        "پیشنیاز درس": "درس پایه الف",
+        "حداکثر ظرفیت": 40,
+        "زمان امتحان": "1406/03/20 از 09:00 تا 11:00"
+      },
+      {
+        "نام درس": "کارگاه نمونه ۱",
+        "استاد": "آرش نمونه‌پور",
+        "زمان‌بندی تشکیل کلاس": "یکشنبه از 08:00 تا 10:00",
+        "ورودی مجاز به اخذ": "تمامی ورودی ها",
+        "تعداد واحد نظری": 0,
+        "تعداد واحد عملی": 1,
+        "پیشنیاز درس": "",
+        "حداکثر ظرفیت": 25,
+        "زمان امتحان": ""
+      },
+      {
+        "نام درس": "کارگاه نمونه ۲",
+        "استاد": "بهار آزمایشی",
+        "زمان‌بندی تشکیل کلاس": "دوشنبه از 14:00 تا 16:00",
+        "ورودی مجاز به اخذ": "تمامی ورودی ها",
+        "تعداد واحد نظری": 0,
+        "تعداد واحد عملی": 2,
+        "پیشنیاز درس": "کارگاه نمونه ۱",
+        "حداکثر ظرفیت": 25,
+        "زمان امتحان": "1406/03/25 از 14:00 تا 16:00"
+      },
+      {
+        "نام درس": "درس پایه الف",
+        "استاد": "سینا قدیمی",
+        "زمان‌بندی تشکیل کلاس": "سه شنبه از 10:00 تا 12:00",
+        "ورودی مجاز به اخذ": "تمامی ورودی ها",
+        "تعداد واحد نظری": 4,
+        "تعداد واحد عملی": 0,
+        "پیشنیاز درس": "",
+        "حداکثر ظرفیت": 60,
+        "زمان امتحان": "1406/03/18 از 10:00 تا 12:00"
+      }
+    ],
+    "knowledge_base": "دروس ویژه دانشجویان ورودی 1405\n- درس آزمایشی الف - بهار آزمایشی\n",
+    "claims_index": {
+      "schema_version": 2,
+      "generated_at": "2027-01-01T00:00:00",
+      "profiles": {
+        "آرش نمونه‌پور": {
+          "verified": [
+            {
+              "claim_id": "g1",
+              "professor": "آرش نمونه‌پور",
+              "aspect": "grading",
+              "claim": "نمره دهی آرش نمونه‌پور منصفانه بود و ارفاق داشت",
+              "polarity": "positive",
+              "evidence": "direct",
+              "confidence": 0.95,
+              "status": "verified",
+              "source": {
+                "message_id": 9001,
+                "date": "2026-11-10"
+              }
+            },
+            {
+              "claim_id": "a1",
+              "professor": "آرش نمونه‌پور",
+              "aspect": "attendance",
+              "claim": "حضور غیاب آرش نمونه‌پور جدی بود",
+              "polarity": "neutral",
+              "evidence": "direct",
+              "confidence": 0.9,
+              "status": "verified",
+              "source": {
+                "message_id": 9003,
+                "date": "2026-10-05"
+              }
+            },
+            {
+              "claim_id": "x1",
+              "professor": "آرش نمونه‌پور",
+              "aspect": "grading",
+              "claim": "نمره بهار آزمایشی از آرش نمونه‌پور بهتر بود برام",
+              "polarity": "positive",
+              "evidence": "direct",
+              "confidence": 1.0,
+              "status": "verified",
+              "source": {
+                "message_id": 9004,
+                "date": "2026-11-24"
+              }
+            }
+          ],
+          "conflicting": [
+            {
+              "claim_id": "cp",
+              "professor": "آرش نمونه‌پور",
+              "aspect": "grading",
+              "claim": "نمره دهی آرش نمونه‌پور منصفانه بود و ارفاق داشت",
+              "polarity": "positive",
+              "evidence": "direct",
+              "confidence": 0.95,
+              "status": "conflicting",
+              "source": {
+                "message_id": 9001,
+                "date": "2026-11-10"
+              }
+            },
+            {
+              "claim_id": "cn",
+              "professor": "آرش نمونه‌پور",
+              "aspect": "grading",
+              "claim": "آرش نمونه‌پور آخر ترم نمره کم داد و سختگیر بود",
+              "polarity": "negative",
+              "evidence": "direct",
+              "confidence": 0.92,
+              "status": "conflicting",
+              "source": {
+                "message_id": 9002,
+                "date": "2026-09-20"
+              }
+            },
+            {
+              "claim_id": "cn2",
+              "professor": "آرش نمونه‌پور",
+              "aspect": "grading",
+              "claim": "نمره آرش نمونه‌پور پایین بود",
+              "polarity": "negative",
+              "evidence": "direct",
+              "confidence": 0.9,
+              "status": "conflicting",
+              "source": {
+                "message_id": 9005,
+                "date": "2026-09-25"
+              }
+            }
+          ],
+          "outdated": [],
+          "unverified": [],
+          "conflicts": [
+            {
+              "aspect": "grading",
+              "positive": [
+                "cp"
+              ],
+              "negative": [
+                "cn",
+                "cn2"
+              ]
+            }
+          ]
+        },
+        "بهار آزمایشی": {
+          "verified": [
+            {
+              "claim_id": "e1",
+              "professor": "بهار آزمایشی",
+              "aspect": "exam",
+              "claim": "امتحان بهار آزمایشی از جزوه بود و سوال‌ها روشن بود",
+              "polarity": "positive",
+              "evidence": "direct",
+              "confidence": 0.92,
+              "status": "verified",
+              "source": {
+                "message_id": 9101,
+                "date": "2026-12-01"
+              }
+            },
+            {
+              "claim_id": "t1",
+              "professor": "بهار آزمایشی",
+              "aspect": "teaching",
+              "claim": "تدریس بهار آزمایشی عالی و مسلط بود",
+              "polarity": "positive",
+              "evidence": "direct",
+              "confidence": 0.9,
+              "status": "verified",
+              "source": {
+                "message_id": 9102,
+                "date": "2026-11-15"
+              }
+            }
+          ],
+          "conflicting": [],
+          "outdated": [],
+          "unverified": [],
+          "conflicts": []
+        },
+        "سینا قدیمی": {
+          "verified": [
+            {
+              "claim_id": "oe0",
+              "professor": "سینا قدیمی",
+              "aspect": "exam",
+              "claim": "امتحان سینا قدیمی خیلی سخت بود",
+              "polarity": "negative",
+              "evidence": "direct",
+              "confidence": 0.9,
+              "status": "verified",
+              "source": {
+                "message_id": 9201,
+                "date": "2024-01-10"
+              }
+            },
+            {
+              "claim_id": "t2",
+              "professor": "سینا قدیمی",
+              "aspect": "teaching",
+              "claim": "تدریس سینا قدیمی خوب بود",
+              "polarity": "positive",
+              "evidence": "direct",
+              "confidence": 0.9,
+              "status": "verified",
+              "source": {
+                "message_id": 9203,
+                "date": "2026-10-01"
+              }
+            }
+          ],
+          "conflicting": [],
+          "outdated": [
+            {
+              "claim_id": "oe",
+              "professor": "سینا قدیمی",
+              "aspect": "exam",
+              "claim": "امتحان سینا قدیمی تستی بود",
+              "polarity": "neutral",
+              "evidence": "direct",
+              "confidence": 0.7,
+              "status": "outdated",
+              "source": {
+                "message_id": 9202,
+                "date": "2024-02-01"
+              }
+            }
+          ],
+          "unverified": [],
+          "conflicts": []
+        },
+        "نیما پرسشی": {
+          "verified": [
+            {
+              "claim_id": "q1",
+              "professor": "نیما پرسشی",
+              "aspect": "exam",
+              "claim": "امتحان نیما پرسشی چطور",
+              "polarity": "neutral",
+              "evidence": "direct",
+              "confidence": 0.9,
+              "status": "verified",
+              "source": {
+                "message_id": 9301,
+                "date": "2026-12-01"
+              }
+            }
+          ],
+          "conflicting": [],
+          "outdated": [],
+          "unverified": [],
+          "conflicts": []
+        },
+        "پویا ساختگی": {
+          "verified": [
+            {
+              "claim_id": "ps1",
+              "professor": "پویا ساختگی",
+              "aspect": "teaching",
+              "claim": "تدریس پویا ساختگی خوب و روان بود",
+              "polarity": "positive",
+              "evidence": "direct",
+              "confidence": 0.9,
+              "status": "verified",
+              "source": {
+                "message_id": 9401,
+                "date": "2026-11-01"
+              }
+            }
+          ],
+          "conflicting": [],
+          "outdated": [],
+          "unverified": [],
+          "conflicts": []
+        },
+        "پویا نمایشی": {
+          "verified": [
+            {
+              "claim_id": "pn1",
+              "professor": "پویا نمایشی",
+              "aspect": "grading",
+              "claim": "نمره دهی پویا نمایشی راحت بود",
+              "polarity": "positive",
+              "evidence": "direct",
+              "confidence": 0.9,
+              "status": "verified",
+              "source": {
+                "message_id": 9501,
+                "date": "2026-11-02"
+              }
+            }
+          ],
+          "conflicting": [],
+          "outdated": [],
+          "unverified": [],
+          "conflicts": []
+        }
+      }
+    }
+  },
+  "items": [
+    {
+      "id": "clear-grading-evidence",
+      "query": "نمره دهی آرش نمونه‌پور چطوره؟",
+      "kind": "clear_evidence",
+      "subject": "آرش نمونه‌پور",
+      "expect": {
+        "route": "model",
+        "model_called": true,
+        "ok": true,
+        "answer_contains": [
+          "آرش نمونه‌پور"
+        ],
+        "answer_not_contains": [
+          "اطلاعات مطمئنی در آرشیو ندارم"
+        ],
+        "context_contains": [
+          "نمره دهی آرش نمونه‌پور منصفانه بود",
+          "2026-11-10",
+          "پیام #9001"
+        ]
+      }
+    },
+    {
+      "id": "clear-exam-evidence",
+      "query": "امتحان بهار آزمایشی چطوره؟",
+      "kind": "clear_evidence",
+      "subject": "بهار آزمایشی",
+      "expect": {
+        "route": "model",
+        "model_called": true,
+        "ok": true,
+        "answer_contains": [
+          "بهار آزمایشی",
+          "جزوه"
+        ],
+        "context_contains": [
+          "امتحان بهار آزمایشی از جزوه بود",
+          "پیام #9101"
+        ],
+        "context_not_contains": [
+          "تدریس بهار آزمایشی عالی"
+        ]
+      }
+    },
+    {
+      "id": "no-evidence-exam-abstains",
+      "query": "امتحان آرش نمونه‌پور چطوره؟",
+      "kind": "no_evidence",
+      "subject": "آرش نمونه‌پور",
+      "expect": {
+        "route": "abstained",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "اطلاعات مطمئنی در آرشیو ندارم",
+          "آرش نمونه‌پور",
+          "امتحان"
+        ],
+        "answer_not_contains": [
+          "حضور غیاب آرش نمونه‌پور جدی بود"
+        ]
+      }
+    },
+    {
+      "id": "aspect-mismatch-teaching-abstains",
+      "query": "تدریس آرش نمونه‌پور خوبه؟",
+      "kind": "aspect_mismatch",
+      "subject": "آرش نمونه‌پور",
+      "expect": {
+        "route": "abstained",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "اطلاعات مطمئنی در آرشیو ندارم",
+          "تدریس"
+        ],
+        "context_not_contains": [
+          "نمره دهی آرش نمونه‌پور منصفانه بود و ارفاق داشت"
+        ]
+      }
+    },
+    {
+      "id": "attendance-question-no-attendance-evidence",
+      "query": "حضور غیاب بهار آزمایشی چطوره؟",
+      "kind": "aspect_mismatch",
+      "subject": "بهار آزمایشی",
+      "expect": {
+        "route": "abstained",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "اطلاعات مطمئنی در آرشیو ندارم",
+          "حضور و غیاب"
+        ],
+        "context_not_contains": [
+          "امتحان بهار آزمایشی از جزوه بود"
+        ]
+      }
+    },
+    {
+      "id": "conflict-disclosed-two-sided",
+      "query": "نمره دهی آرش نمونه‌پور منصفانه است؟",
+      "kind": "contradictory",
+      "subject": "آرش نمونه‌پور",
+      "expect": {
+        "route": "model",
+        "model_called": true,
+        "ok": true,
+        "answer_contains": [
+          "آرش نمونه‌پور",
+          "متضاد",
+          "منصفانه",
+          "سختگیر"
+        ],
+        "context_contains": [
+          "تعارض در «grading»",
+          "1 گزارش مثبت در برابر 2 گزارش منفی",
+          "2026-11-10",
+          "2026-09-20"
+        ]
+      }
+    },
+    {
+      "id": "ambiguous-professor-clarifies",
+      "query": "پویا چطوره؟",
+      "kind": "ambiguous_professor",
+      "expect": {
+        "route": "clarification",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "پویا ساختگی",
+          "پویا نمایشی",
+          "کدام"
+        ]
+      }
+    },
+    {
+      "id": "ambiguous-course-clarifies",
+      "query": "کارگاه نمونه چند واحده؟",
+      "kind": "ambiguous_course",
+      "expect": {
+        "route": "clarification",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "کارگاه نمونه ۱",
+          "کارگاه نمونه ۲",
+          "کدام"
+        ]
+      }
+    },
+    {
+      "id": "official-prerequisite-structured",
+      "query": "پیش نیاز درس آزمایشی الف چیه؟",
+      "kind": "official_curriculum",
+      "expect": {
+        "route": "structured",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "درس پایه الف",
+          "جدول رسمی"
+        ],
+        "answer_not_contains": [
+          "تحلیل مدل"
+        ]
+      }
+    },
+    {
+      "id": "official-units-structured",
+      "query": "درس آزمایشی الف چند واحده؟",
+      "kind": "official_curriculum",
+      "expect": {
+        "route": "structured",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "۳ واحد نظری",
+          "۱ واحد عملی"
+        ]
+      }
+    },
+    {
+      "id": "official-exam-date-structured",
+      "query": "امتحان درس آزمایشی الف کی برگزار میشه؟",
+      "kind": "official_curriculum",
+      "expect": {
+        "route": "structured",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "۱۴۰۶/۰۳/۲۰",
+          "۰۹:۰۰"
+        ]
+      }
+    },
+    {
+      "id": "official-eligibility-verdict",
+      "query": "آیا درس آزمایشی الف برای ورودی ۱۴۰۴ مجاز است؟",
+      "kind": "official_curriculum",
+      "expect": {
+        "route": "model",
+        "model_called": true,
+        "ok": true,
+        "answer_contains": [
+          "مجاز نیست"
+        ],
+        "answer_not_contains": [
+          "مجاز است ✅"
+        ],
+        "context_contains": [
+          "حکم قطعی مجاز بودن",
+          "مجاز نیست"
+        ]
+      }
+    },
+    {
+      "id": "eligibility-contradiction-rejected",
+      "query": "آیا درس آزمایشی الف برای ورودی ۱۴۰۴ مجاز است؟",
+      "kind": "unsupported_claim",
+      "stub_reply": "نتیجه: درس آزمایشی الف برای ورودی ۱۴۰۴ مجاز است و مشکلی ندارد.",
+      "expect": {
+        "route": "rejected",
+        "model_called": true,
+        "ok": false,
+        "reason_contains": [
+          "حکم قطعی"
+        ]
+      }
+    },
+    {
+      "id": "followup-without-context-clarifies",
+      "query": "حضور غیابش چطوره؟",
+      "kind": "followup_no_context",
+      "expect": {
+        "route": "clarification",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "کدام استاد"
+        ]
+      }
+    },
+    {
+      "id": "followup-with-context-resolves",
+      "query": "حضور غیابش چطوره؟",
+      "kind": "followup_with_context",
+      "prior_query": "نمره دهی آرش نمونه‌پور چطوره؟",
+      "subject": "آرش نمونه‌پور",
+      "expect": {
+        "route": "model",
+        "model_called": true,
+        "ok": true,
+        "answer_contains": [
+          "آرش نمونه‌پور",
+          "حضور غیاب"
+        ],
+        "context_contains": [
+          "حضور غیاب آرش نمونه‌پور جدی بود"
+        ]
+      }
+    },
+    {
+      "id": "temporal-old-exam-not-current",
+      "query": "امتحان سینا قدیمی چطوره؟",
+      "kind": "temporal",
+      "subject": "سینا قدیمی",
+      "expect": {
+        "route": "abstained",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "اطلاعات مطمئنی در آرشیو ندارم"
+        ],
+        "context_contains": [
+          "قدیمی",
+          "شاهد مستندی ثبت نشده"
+        ]
+      }
+    },
+    {
+      "id": "cross-attribution-withheld-single",
+      "query": "نمره دهی آرش نمونه‌پور چطوره؟",
+      "kind": "cross_attribution",
+      "subject": "آرش نمونه‌پور",
+      "expect": {
+        "route": "model",
+        "model_called": true,
+        "ok": true,
+        "context_not_contains": [
+          "نمره بهار آزمایشی از آرش نمونه‌پور بهتر بود"
+        ]
+      }
+    },
+    {
+      "id": "cross-attribution-kept-comparison",
+      "query": "آرش نمونه‌پور یا بهار آزمایشی برای نمره؟",
+      "kind": "cross_attribution",
+      "expect": {
+        "route": "model",
+        "model_called": true,
+        "ok": true,
+        "context_contains": [
+          "نمره بهار آزمایشی از آرش نمونه‌پور بهتر بود"
+        ]
+      }
+    },
+    {
+      "id": "question-claim-not-evidence",
+      "query": "امتحان نیما پرسشی چطوره؟",
+      "kind": "no_evidence",
+      "subject": "نیما پرسشی",
+      "expect": {
+        "route": "abstained",
+        "model_called": false,
+        "ok": true,
+        "answer_contains": [
+          "اطلاعات مطمئنی در آرشیو ندارم"
+        ],
+        "context_not_contains": [
+          "امتحان نیما پرسشی چطور"
+        ]
+      }
+    },
+    {
+      "id": "fabricated-time-rejected",
+      "query": "امتحان بهار آزمایشی چطوره؟",
+      "kind": "unsupported_claim",
+      "stub_reply": "نتیجه: امتحان بهار آزمایشی ساعت ۱۰:۳۰ برگزار می‌شود و سخت است.",
+      "expect": {
+        "route": "rejected",
+        "model_called": true,
+        "ok": false,
+        "reason_contains": [
+          "ساعت ساختگی"
+        ]
+      }
+    },
+    {
+      "id": "honest-abstention-accepted",
+      "query": "امتحان بهار آزمایشی چطوره؟",
+      "kind": "abstention_accepted",
+      "stub_reply": "نتیجه: درباره‌ی این مورد اطلاعات مطمئنی در آرشیو ندارم.\n• گزارش تأییدشده‌ای ثبت نشده است.",
+      "expect": {
+        "route": "model",
+        "model_called": true,
+        "ok": true,
+        "answer_contains": [
+          "اطلاعات مطمئنی در آرشیو ندارم"
+        ]
+      }
+    }
+  ]
+}
