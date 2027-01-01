@@ -942,7 +942,7 @@ def test_workflows():
         "هیچ کلید API ابری به ربات داده نمی‌شود",
         "OPENROUTER_API_KEY" not in yml
         and "DAHL_API_KEY" not in yml
-        and "ENABLE_CLOUD_API" not in yml,
+        and 'ENABLE_CLOUD_API: "0"' in yml,
     )
     check("مدل محلی برای اجراهای بعدی cache می‌شود", "actions/cache@v4" in yml)
     check(
@@ -950,17 +950,17 @@ def test_workflows():
         "ollama-gemma3-4b-" in yml,
         "کلید کش مدل دیگری را تحویل می‌دهد",
     )
-    check("تست آفلاین مسیر را نمی‌بندد", "continue-on-error: true" in yml)
+    check("تست آفلاین در مسیر شروع ربات اجرا نمی‌شود", "python tests/test_offline.py" not in yml)
     check(
-        "زنجیره‌ی بی‌وقفه + cron پشتیبان تنظیم شده",
-        "'*/15 * * * *'" in yml and "gh workflow run bot.yml --ref main" in yml,
+        "صف‌گذاری اجرای بعدی و cron پشتیبان تنظیم شده",
+        "'*/15 * * * *'" in yml and 'gh workflow run bot.yml --ref "$GITHUB_REF_NAME"' in yml,
     )
     check("push نمونه‌ی فعال را قطع نمی‌کند", "branches: [main]" not in yml)
     check(
         "آماده‌سازی مدل از اسکریپت دائمی runner استفاده می‌کند",
         "bash scripts/ensure_ollama_model.sh" in yml,
     )
-    prepare = yml.split("- name: Prepare local AI model")[-1].split("- name:")[0]
+    prepare = yml.split("- name: Prepare and warm local model")[-1].split("- name:")[0]
     check("مرحله‌ی آماده‌سازی مدل دیگر اختیاری نیست", "continue-on-error" not in prepare)
 
     helper = pathlib.Path("scripts/ensure_ollama_model.sh").read_text(encoding="utf-8")

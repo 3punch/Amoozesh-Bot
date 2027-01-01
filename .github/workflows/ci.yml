@@ -31,8 +31,8 @@ jobs:
 
       - name: Run Ruff (lint + format check)
         run: |
-          ruff check *.py src tests scripts
-          ruff format --check *.py src tests scripts
+          ruff check *.py src tests scripts knowledge/drive_rag.py
+          ruff format --check *.py src tests scripts knowledge/drive_rag.py
 
       - name: Run MyPy (type check)
         run: mypy src
@@ -41,7 +41,7 @@ jobs:
         run: python scripts/verify_imports.py
 
       - name: Run Bandit (security scan)
-        run: bandit -r src -q
+        run: bandit -q -r src knowledge/drive_rag.py scripts/sync_drive_knowledge.py
 
       - name: Run tests
         run: pytest tests -v --cov-fail-under=70
