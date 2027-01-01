@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -95,6 +96,23 @@ def load_baseline(ref: str, directory: Path) -> ModuleType:
     sys.modules[spec.name] = module  # dataclasses inspect their defining module
     spec.loader.exec_module(module)
     return module
+
+
+_CONTACT_RE = re.compile(
+    r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<!\w)@\w+|(?<!\d)(?:\+?98|0)9\d{9}(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def _redact_contact(text: str) -> str:
+    # Digit translation is length-preserving, so slices keep the original text.
+    pieces: list[str] = []
+    end = 0
+    for match in _CONTACT_RE.finditer(text.translate(drive_rag._DIGITS)):
+        pieces.extend((text[end : match.start()], "[contact removed]"))
+        end = match.end()
+    pieces.append(text[end:])
+    return "".join(pieces)
 
 
 def _contains_any(text: str, *parts: str) -> bool:
@@ -196,8 +214,8 @@ def run_case(module: ModuleType, document: Any, case: dict[str, Any]) -> dict[st
         "question": case["question"],
         "model_attempted": attempted,
         "model_completed": bool(calls),
-        "raw_model_answer": calls[-1] if calls else "",
-        "final_answer": result.get("text") or "",
+        "raw_model_answer": _redact_contact(calls[-1]) if calls else "",
+        "final_answer": _redact_contact(str(result.get("text") or "")),
         "reason": result.get("reason", ""),
         "structured": bool(result.get("structured")),
         "checks": checks,
@@ -206,11 +224,36 @@ def run_case(module: ModuleType, document: Any, case: dict[str, Any]) -> dict[st
     }
 
 
+def github_annotation(label: str, rows: list[dict[str, Any]]) -> str:
+    """A compact, contact-redacted report as one escaped Actions notice."""
+    summary = [
+        {
+            "id": row["id"],
+            "passed": row["passed_heuristics"],
+            "model_completed": row["model_completed"],
+            "structured": row["structured"],
+            "checks": row["checks"],
+            "raw": row["raw_model_answer"][:900],
+            "final": row["final_answer"][:900],
+            "reason": row["reason"],
+        }
+        for row in rows
+    ]
+    message = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::notice title=Drive evaluation {label}::{escaped}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run real local inference on Drive questions")
     parser.add_argument("--baseline-ref", default="", help="optional baseline Git commit SHA")
     parser.add_argument("--json", dest="json_path", default="", help="write raw and final outputs")
     parser.add_argument("--limit", type=int, default=0, help="run only the first N cases")
+    parser.add_argument(
+        "--github-annotations",
+        action="store_true",
+        help="publish concise check annotations in Actions",
+    )
     args = parser.parse_args()
     if args.limit < 0:
         parser.error("--limit cannot be negative")
@@ -246,13 +289,28 @@ def main() -> int:
                     f"[{label}] {row['id']}: {'PASS' if row['passed_heuristics'] else 'REVIEW'} ({row['elapsed_seconds']}s)"
                 )
                 print("  checks:", json.dumps(row["checks"], ensure_ascii=False))
-                print("  raw model:", row["raw_model_answer"] or "<model not called / failed>")
-                print("  final:", row["final_answer"] or row["reason"] or "<no answer>")
+                # JSON escaping keeps model-produced newlines from becoming
+                # GitHub workflow commands in the runner's stdout.
+                print(
+                    "  raw model:",
+                    json.dumps(
+                        row["raw_model_answer"] or "<not called / failed>", ensure_ascii=False
+                    ),
+                )
+                print(
+                    "  final:",
+                    json.dumps(
+                        row["final_answer"] or row["reason"] or "<no answer>", ensure_ascii=False
+                    ),
+                )
                 print()
 
     current = rows["current"]
     passed = sum(row["passed_heuristics"] for row in current)
     print(f"Current heuristic checks: {passed}/{len(current)}. Human review is still required.")
+    if args.github_annotations and os.getenv("GITHUB_ACTIONS") == "true":
+        for label, entries in rows.items():
+            print(github_annotation(label, entries))
     if args.json_path:
         target = Path(args.json_path)
         target.parent.mkdir(parents=True, exist_ok=True)

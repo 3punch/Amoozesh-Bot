@@ -58,3 +58,20 @@ def test_heuristic_flags_an_unsupported_grade_guarantee() -> None:
     result = {"ok": True, "text": "لطفی تدریس خوبی دارد و حتماً نمره ۲۰ می‌گیری."}
     checks = eval_drive.evaluate_checks(eval_drive.CASES[0], result, ["raw response"])
     assert checks["model_returned"] and not checks["no_grade_guarantee"]
+
+
+def test_report_redacts_contact_and_escapes_actions_commands(monkeypatch) -> None:
+    raw = "نمره ۲۰ است\n::warning::unsafe\nstudent@example.com ۰۹۱۲۳۴۵۶۷۸۹"
+    assert eval_drive._redact_contact(raw) == (
+        "نمره ۲۰ است\n::warning::unsafe\n[contact removed] [contact removed]"
+    )
+    document = drive_rag.DriveDocument(
+        "بخش ج) تجربه‌ها\n--- استاد: فرهاد حسین‌زاده لطفی ---\n"
+        "تدریس: دقیق است.\nامتحان و نمره: سخت‌گیر است."
+    )
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: raw)
+    row = eval_drive.run_case(drive_rag, document, eval_drive.CASES[0])
+    annotation = eval_drive.github_annotation("current", [row])
+    assert annotation.startswith("::notice title=Drive evaluation current::")
+    assert "\n" not in annotation and "student@example.com" not in annotation
+    assert "[contact removed]" in annotation

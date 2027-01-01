@@ -69,9 +69,9 @@ jobs:
         run: |
           test -z "${API_KEY:-}" || { echo "::error::External API key must remain empty"; exit 1; }
           if [ -n "${BASELINE_REF:-}" ]; then
-            python -u scripts/eval_drive.py --baseline-ref "$BASELINE_REF" --json artifacts/drive-eval.json
+            python -u scripts/eval_drive.py --baseline-ref "$BASELINE_REF" --github-annotations --json artifacts/drive-eval.json
           else
-            python -u scripts/eval_drive.py --json artifacts/drive-eval.json
+            python -u scripts/eval_drive.py --github-annotations --json artifacts/drive-eval.json
           fi
 
       - name: Upload raw and final answers for review

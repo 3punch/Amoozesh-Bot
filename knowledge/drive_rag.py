@@ -1303,6 +1303,7 @@ def analyze(document: DriveDocument | None, query: str) -> dict:
         or len(text) > 3000
         or not numbers_are_supported(text, context, question=query)
         or _guarantees_grade(text)
+        or bool(_PRIVATE_OR_INSTRUCTION_RE.search(normalize(text)))
         or bool(extra_people)
         or incomplete_comparison
     )

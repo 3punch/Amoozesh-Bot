@@ -420,3 +420,9 @@ def test_unknown_comparison_partner_or_leading_name_is_not_silently_ignored(monk
     ):
         result = drive_rag.analyze(document, query)
         assert result["no_data"] and not result["model_called"]
+
+
+def test_model_output_with_contact_details_is_not_sent(document, monkeypatch) -> None:
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: "تدریس خوب است؛ student@example.com")
+    result = drive_rag.analyze(document, "تدریس رستگار چطوره؟")
+    assert result["structured"] and "student@example.com" not in result["text"]
