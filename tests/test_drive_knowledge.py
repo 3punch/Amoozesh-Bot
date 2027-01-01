@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -205,6 +207,76 @@ def test_sync_main_only_prints_metadata(tmp_path: Path, monkeypatch, capsys) -> 
     assert "GOOGLE_SERVICE_ACCOUNT_JSON" not in os.environ
 
 
+def test_unconfigured_source_defaults_to_snapshot_in_fresh_process() -> None:
+    root = Path(__file__).resolve().parents[1]
+    removed = {"KNOWLEDGE_SOURCE", "DRIVE_KNOWLEDGE_PATH", "MODEL_NAME", "API_KEY", "DAHL_API_KEY"}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in removed and not key.startswith("GOOGLE_")
+    }
+    env["TELEGRAM_BOT_TOKEN"] = "123:offline-test"
+    env["QUOTA_PERSIST"] = "0"
+    script = """
+from unittest.mock import patch
+import EntekhabVahedBot as bot
+assert bot.KNOWLEDGE_SOURCE == 'drive'
+assert bot.STORE is None
+assert not bot.can_offer_api()
+bot.initialize_knowledge()
+assert len(bot.DRIVE_DOCUMENT.chunks) > 100
+with patch.object(bot.llm, 'generate', return_value='پیش‌نیاز ریاضی عمومی ۲، ریاضی عمومی ۱ است.'):
+    result = bot._analyze_serialized(None, 'پیش نیاز ریاضی عمومی ۲ چیست؟', 'local')
+assert result['ok'] and result['model'] == 'gemma3:4b'
+"""
+    # Both the interpreter and the inline test program are trusted test inputs.
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script],
+        cwd=root,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_checked_in_snapshot_is_the_default_and_searchable(monkeypatch) -> None:
+    root = Path(__file__).resolve().parents[1]
+    assert drive_rag.DEFAULT_PATH == "knowledge/drive_knowledge.txt"
+    monkeypatch.chdir(root)
+    monkeypatch.delenv("DRIVE_KNOWLEDGE_PATH", raising=False)
+    monkeypatch.setattr(bot, "KNOWLEDGE_SOURCE", "drive")
+    monkeypatch.setattr(bot, "DRIVE_DOCUMENT", None)
+    bot.initialize_knowledge()
+    assert bot.DRIVE_DOCUMENT is not None
+    assert len(bot.DRIVE_DOCUMENT.chunks) > 100
+    question = "پیش نیاز ریاضی عمومی ۲ چیست؟"
+    context, meta = bot.DRIVE_DOCUMENT.context(question)
+    assert "ریاضی عمومی ۲: ۳ واحد؛ پیش‌نیاز: ریاضی عمومی ۱" in context
+    assert meta["matches"] > 0
+    messages: list[dict] = []
+
+    def generate(prompt: list[dict], **_kwargs: Any) -> str:
+        messages.extend(prompt)
+        return "پیش‌نیاز ریاضی عمومی ۲، ریاضی عمومی ۱ است."
+
+    monkeypatch.setattr(llm, "generate", generate)
+    result = drive_rag.analyze(bot.DRIVE_DOCUMENT, question)
+    assert result["ok"] is True
+    assert "ریاضی عمومی ۲: ۳ واحد؛ پیش‌نیاز: ریاضی عمومی ۱" in messages[1]["content"]
+
+
+def test_missing_configured_snapshot_fails_without_fallback(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(bot, "KNOWLEDGE_SOURCE", "drive")
+    monkeypatch.setattr(bot, "DRIVE_DOCUMENT", None)
+    monkeypatch.setenv("DRIVE_KNOWLEDGE_PATH", str(tmp_path / "missing.txt"))
+    with pytest.raises(FileNotFoundError):
+        bot.initialize_knowledge()
+    assert bot.DRIVE_DOCUMENT is None
+
+
 def test_retrieval_uses_relevant_course_and_professor() -> None:
     document = drive_rag.DriveDocument(DOCUMENT)
     context, meta = document.context("پیش‌نیاز ساختمان داده ۲ چیست؟")
@@ -378,6 +450,34 @@ def test_health_check_uses_drive_file_not_legacy_data(tmp_path: Path, monkeypatc
     assert status.checks["knowledge_index"] is True
     path.unlink()
     status = resilience.health_check(tmp_path, token_env=None, logger=logger)
+    assert status.checks["data_files"] is False
+
+
+def test_health_check_uses_committed_snapshot_by_default(tmp_path: Path, monkeypatch) -> None:
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.delenv("KNOWLEDGE_SOURCE", raising=False)
+    monkeypatch.delenv("DRIVE_KNOWLEDGE_PATH", raising=False)
+    logger = resilience.StructuredLogger(path=tmp_path / "events.jsonl")
+    status = resilience.health_check(
+        root, token_env=None, heartbeat_path=tmp_path / "heartbeat.json", logger=logger
+    )
+    assert status.checks["data_files"] is True
+    assert status.checks["knowledge_index"] is True
+
+
+def test_default_health_does_not_accept_legacy_data_as_a_substitute(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("KNOWLEDGE_SOURCE", raising=False)
+    monkeypatch.delenv("DRIVE_KNOWLEDGE_PATH", raising=False)
+    for name in ("courses.xlsx", "professors.txt", "knowledge_base.txt", "curriculum.pdf"):
+        (tmp_path / name).write_bytes(b"x" * 100)
+    status = resilience.health_check(
+        tmp_path,
+        token_env=None,
+        heartbeat_path=tmp_path / "heartbeat.json",
+        logger=resilience.StructuredLogger(path=tmp_path / "events.jsonl"),
+    )
     assert status.checks["data_files"] is False
 
 

@@ -16,6 +16,9 @@ os.environ["GITHUB_REPOSITORY"] = ""
 os.environ["API_KEY"] = ""
 os.environ["DAHL_API_KEY"] = ""
 os.environ["ENABLE_CLOUD_API"] = "0"
+# Existing integration tests exercise the explicitly selected legacy path.
+# Separate subprocess tests verify the real, unset-variable production default.
+os.environ["KNOWLEDGE_SOURCE"] = "legacy"
 
 
 @pytest.fixture

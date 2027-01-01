@@ -26,7 +26,9 @@ jobs:
     timeout-minutes: 355
     env:
       MODEL_NAME: gemma3:4b
-      OLLAMA_HOST: http://127.0.0.1:11434
+      # Use a job-owned Ollama server: the Linux installer may start a system
+      # service on 11434 with a different home and model-cache directory.
+      OLLAMA_HOST: http://127.0.0.1:11435
       OLLAMA_KEEP_ALIVE: 6h
       OLLAMA_NUM_PARALLEL: "1"
       NUM_CTX: "8192"
@@ -34,8 +36,9 @@ jobs:
       UNCENSORED_LOCAL_ONLY: "1"
       ENABLE_CLOUD_API: "0"
       QUOTA_PERSIST: "0"
+      # A public, checked-in snapshot of the selected Drive knowledge document.
       KNOWLEDGE_SOURCE: drive
-      DRIVE_KNOWLEDGE_PATH: .state/drive_knowledge.txt
+      DRIVE_KNOWLEDGE_PATH: knowledge/drive_knowledge.txt
       DRIVE_CONTEXT_CHARS: "5500"
       DRIVE_MAX_TOKENS: "500"
       DRIVE_LLM_TIMEOUT: "600"
@@ -50,18 +53,14 @@ jobs:
       - name: Record job start time
         run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Check required Secrets
+      - name: Check Telegram token
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          GOOGLE_DRIVE_FILE_ID: ${{ secrets.GOOGLE_DRIVE_FILE_ID }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: |
-          for name in TELEGRAM_BOT_TOKEN GOOGLE_DRIVE_FILE_ID GOOGLE_SERVICE_ACCOUNT_JSON; do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::Secret $name تنظیم نشده است."
-              exit 1
-            fi
-          done
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ]; then
+            echo "::error::Secret TELEGRAM_BOT_TOKEN تنظیم نشده است."
+            exit 1
+          fi
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -77,14 +76,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # Download on every rotation. The private file is ignored by Git and is
-      # never uploaded as an artifact/cache or printed to the Actions log.
-      - name: Fetch private knowledge from Google Drive
-        env:
-          GOOGLE_DRIVE_FILE_ID: ${{ secrets.GOOGLE_DRIVE_FILE_ID }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: python scripts/sync_drive_knowledge.py
-
+      # Validate the committed snapshot; fail instead of falling back to older data.
       - name: Validate knowledge index
         run: |
           python - <<'PY'

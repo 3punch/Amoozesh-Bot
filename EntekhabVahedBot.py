@@ -115,7 +115,7 @@ logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=lo
 logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("amoozeshbot")
 
-KNOWLEDGE_SOURCE = os.getenv("KNOWLEDGE_SOURCE", "legacy").strip().lower()
+KNOWLEDGE_SOURCE = os.getenv("KNOWLEDGE_SOURCE", "drive").strip().lower()
 DRIVE_DOCUMENT: drive_rag.DriveDocument | None = None
 # در حالت Drive هیچ دادهٔ قدیمیِ مخزن وارد مسیر پاسخ و واکنش نمی‌شود.
 STORE = None if KNOWLEDGE_SOURCE == "drive" else DataStore(".")
@@ -341,7 +341,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 def can_offer_api() -> bool:
-    """در حالت دانش‌نامهٔ خصوصی هرگز داده را به API ابری نفرست."""
+    """در حالت دانش‌نامه فقط از مدل محلی استفاده کن."""
     return KNOWLEDGE_SOURCE != "drive" and api_llm.enabled()
 
 
@@ -640,7 +640,7 @@ async def _analysis_command_inner(
 
     if not can_offer_api():
         if KNOWLEDGE_SOURCE == "drive":
-            message = "⚠️ برای حفظ حریم خصوصی دانش‌نامه، تحلیل ابری غیرفعال است.\n"
+            message = "⚠️ این نسخه از مدل محلی استفاده می‌کند؛ تحلیل ابری غیرفعال است.\n"
         else:
             message = "⚠️ حالت API تنظیم نشده است (کلید API در Secrets نیست).\n"
         await _reply_safely(
