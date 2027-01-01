@@ -1,10 +1,10 @@
 """
-ربات دستیار انتخاب واحد — یک مسیر پاسخ، از مدل محلی.
+ربات دستیار انتخاب واحد با دانش‌نامه و مدل محلی.
 
-هر پرسش با مدل محلی (Ollama، پیش‌فرض gemma3:4b) روی داده‌های مستند پروژه تحلیل
-می‌شود و فقط همین تحلیل به کاربر می‌رسد. پاسخ آماده‌ی داده‌محور (quick answer)
-دیگر به کاربر فرستاده نمی‌شود؛ داده‌ها فقط زمینه و مبنای اعتبارسنجی مدل‌اند.
-اگر مدل در دسترس نباشد، کاربر پیام صادقانه می‌گیرد، نه فهرست داده.
+در حالت Drive، شواهد از دانش‌نامهٔ همان منبع به مدل محلی (پیش‌فرض gemma3:4b)
+داده می‌شوند. نام مبهم یا بی‌شاهد بدون حدس روشن می‌شود. اگر مدل پاسخ ناقص یا
+تأییدنشده دهد، گزیدهٔ منتسب به همان استاد با برچسب گزارش دانشجویی ارائه می‌شود.
+اگر مدل در دسترس نباشد، کاربر پیام صادقانه می‌گیرد، نه تحلیل ساختگی.
 
 هیچ API key ای لازم نیست. مسیر ابری اختیاری و جداست (دکمه‌ی «⚡ تحلیل با API»).
 
@@ -378,11 +378,10 @@ def api_keyboard(query: str, user_id: int | None = None) -> InlineKeyboardMarkup
 def compose_answer(result: dict) -> str:
     """پیام کاربر از نتیجه‌ی تحلیل مدل محلی.
 
-    پاسخ داده‌محور (quick answer) عمداً اینجا وجود ندارد: اگر مدل جواب نداد،
-    کاربر دلیلش را می‌شنود، نه فهرست داده را. استثناهای صریحِ دقت:
-    - حقیقت رسمی درس (پیش‌نیاز/واحد/تاریخ امتحان) از جدول می‌آید، نه مدل؛
-    - سوال روشن‌سازی و خودداری صادقانه بدون مدل ساخته می‌شوند و همان‌طور
-      که هستند فرستاده می‌شوند (برچسب «تحلیل مدل» روی آن‌ها نمی‌خورد).
+    اگر مدل در دسترس نباشد، کاربر دلیل را می‌شنود، نه تحلیل ساختگی. پاسخ‌های
+    ساخت‌یافته، روشن‌سازی و خودداری بدون برچسب «تحلیل مدل» ارسال می‌شوند؛
+    در Drive پاسخ ساخت‌یافته می‌تواند گزیدهٔ منتسب به دانش‌نامه باشد که پس از
+    پاسخ ناقص یا نامعتبر مدل جای آن را گرفته است.
     """
     text = (result.get("text") or "").strip()
     if result.get("ok") and text:
@@ -635,6 +634,8 @@ async def _analysis_command_inner(
     # `/deep` همان مسیر پاسخ محلی است (بی‌سهمیه و با همان اعتبارسنجی)؛ فقط
     # برای کسانی که عادت به دستور دارند نگه داشته شده.
     if kind == "deep":
+        if KNOWLEDGE_SOURCE == "drive":
+            question = _drive_question_for_update(question, update, context)
         await answer_locally(update.message, question)
         return
 
@@ -733,6 +734,55 @@ def _resolve_question(user_text: str, context) -> str:
     return user_text
 
 
+DRIVE_FOLLOWUP_TTL_SECONDS = 600
+
+
+def _resolve_drive_question(user_text: str, context, *, chat_id, user_id) -> str:
+    """Resolve only explicit pronouns, using this document and this user/chat's RAM.
+
+    A comparison, unknown name, expired reference, or a different course must
+    never be silently attached to a previous professor. No legacy index is read.
+    """
+    memory = getattr(context, "user_data", None)
+    document = DRIVE_DOCUMENT
+    if document is None or memory is None or chat_id is None or user_id is None:
+        return user_text
+    match = document.identify_professors(user_text)
+    key = "drive_last_professor"
+    if match.ambiguous or match.unknown or len(match.names) > 1:
+        memory.pop(key, None)
+        return user_text
+    if len(match.names) == 1:
+        memory[key] = {"name": match.names[0], "chat": chat_id, "user": user_id, "ts": time.time()}
+        return user_text
+    courses, _ = document._course_mentions(user_text)
+    if courses:
+        memory.pop(key, None)
+        return user_text
+    last = memory.get(key) or {}
+    age = time.time() - last.get("ts", 0)
+    if age < 0 or age > DRIVE_FOLLOWUP_TTL_SECONDS:
+        memory.pop(key, None)
+        return user_text
+    if (
+        last.get("chat") == chat_id
+        and last.get("user") == user_id
+        and last.get("name") in document.professors
+        and drive_rag.has_followup_reference(user_text)
+    ):
+        return f"دربارهٔ استاد {last['name']}: {user_text}"
+    return user_text
+
+
+def _drive_question_for_update(user_text: str, update: Update, context) -> str:
+    message = update.message
+    chat_id = getattr(message, "chat_id", None)
+    if chat_id is None:
+        chat_id = getattr(getattr(message, "chat", None), "id", None)
+    user_id = getattr(getattr(message, "from_user", None), "id", None)
+    return _resolve_drive_question(user_text, context, chat_id=chat_id, user_id=user_id)
+
+
 async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_text = update.message.text.strip()
     # حذف منشن ربات از متن سوال، تا در جست‌وجوی کلیدواژه‌ای نویز نسازد
@@ -741,9 +791,11 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
     if not user_text:
         return
 
-    # حافظه و تطبیق نامِ مسیر قدیمی از فایل‌های مخزن استفاده می‌کند و نباید
-    # در حالت دانش‌نامهٔ Drive روی پاسخ اثر بگذارد.
-    question = user_text if KNOWLEDGE_SOURCE == "drive" else _resolve_question(user_text, context)
+    # حافظهٔ Drive جداست و تنها نام‌هایی را می‌شناسد که در خود دانش‌نامه‌اند.
+    if KNOWLEDGE_SOURCE == "drive":
+        question = _drive_question_for_update(user_text, update, context)
+    else:
+        question = _resolve_question(user_text, context)
 
     placeholder = await _try_reply(update.message, "در حال بررسی…")
     try:
