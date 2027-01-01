@@ -1007,9 +1007,12 @@ def _non_guarantee(text: str) -> bool:
 
 def _guarantees_grade(text: str) -> bool:
     """Reject a direct prediction/guarantee, even if that number occurs in evidence."""
+    previous_grade = False
     for clause in re.split(r"[\n.!؟؛;]", normalize(text)):
-        grade = re.search(r"نمره|معدل|\b\d{1,2}\b|بیست", clause)
-        if not grade:
+        grade = bool(re.search(r"نمره|معدل|\b\d{1,2}\b|بیست", clause))
+        grade_context = grade or previous_grade
+        previous_grade = grade
+        if not grade_context:
             continue
         if re.search(r"(?:حتما|قطعا|صد\s*در\s*صد|صددرصد)", clause) and re.search(
             r"(?:گیری|بگیر|خواهی|میده|می\s*ده|می\s*شی|میشی)", clause
@@ -1095,6 +1098,17 @@ def _safe_excerpt(text: str) -> bool:
     return 0 < len(text) <= 750 and not _PRIVATE_OR_INSTRUCTION_RE.search(normalize(text))
 
 
+def _without_grade_guarantees(text: str) -> str:
+    """Keep safe source clauses, not a source's unsupported grade guarantee."""
+    if not _guarantees_grade(text):
+        return text
+    clauses = re.split(r"(?<=[.!؟؛;])\s*", text)
+    # Prefixing the topic catches a guarantee in a separate clause whose
+    # subject was mentioned only in the preceding clause.
+    safe = [clause.strip() for clause in clauses if not _guarantees_grade("نمره " + clause)]
+    return " ".join(clause for clause in safe if clause)
+
+
 def _line_aspects(text: str) -> set[str]:
     normalized = normalize(text)
     return {aspect for aspect, pattern in _FIELD_ASPECTS.items() if pattern.search(normalized)}
@@ -1138,9 +1152,18 @@ def _structured_evidence(
                 if passage.kind == "profile" and not courses and ":" not in candidate:
                     continue
                 mentioned_people = set(document.identify_professors(candidate).names)
-                if mentioned_people - set(names):
+                if mentioned_people - set(names) or not _safe_excerpt(candidate):
                     continue
-                if not _safe_excerpt(candidate) or candidate in excerpts:
+                if courses and is_specific and _guarantees_grade(candidate):
+                    # Splitting the passage could detach its course label.
+                    continue
+                candidate = _without_grade_guarantees(candidate)
+                candidate_aspects = _line_aspects(candidate)
+                if not candidate or (
+                    not (wanted & candidate_aspects) and not (courses and is_specific)
+                ):
+                    continue
+                if candidate in excerpts:
                     continue
                 if len("\n".join(excerpts)) + len(candidate) > 1400:
                     continue

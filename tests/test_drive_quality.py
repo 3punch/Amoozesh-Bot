@@ -443,3 +443,35 @@ def test_model_cannot_invent_a_ranking_between_two_separate_student_reports(monk
     assert "کاملیا دهقانی کهنه‌شهری" in result["text"]
     assert "قطعاً بهتر" not in result["text"]
     assert "رتبه‌بندی قطعی نمی‌شود" in result["text"]
+
+
+def test_evidence_fallback_does_not_repeat_source_grade_guarantees(monkeypatch) -> None:
+    document = drive_rag.DriveDocument.from_path(ROOT / "knowledge/drive_knowledge.txt")
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: "اطلاعات کافی نیست.")
+    result = drive_rag.analyze(document, "درخشان استاد خوبیه و نمره ۲۰ میده؟")
+    assert result["ok"] and result["structured"]
+    assert "چند دانشجو گفته‌اند با درخشان نمره خوبی گرفته‌اند" in result["text"]
+    assert "تقریباً تضمین‌شده" not in result["text"]
+    assert not drive_rag._guarantees_grade(result["text"])
+    assert "نمی‌شود گرفتن نمرهٔ مشخصی را تضمین کرد" in result["text"]
+
+
+def test_grade_guarantee_in_a_following_clause_is_also_rejected(document, monkeypatch) -> None:
+    answer = "نمره رستگار خوب است؛ تضمین شده است."
+    assert drive_rag._guarantees_grade(answer)
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: answer)
+    result = drive_rag.analyze(document, "نمره رستگار چطور است؟")
+    assert result["structured"] and "تضمین شده است" not in result["text"]
+
+
+def test_course_specific_guarantee_is_not_repeated_or_detached_from_its_course(monkeypatch) -> None:
+    document = drive_rag.DriveDocument(
+        DOCUMENT.replace(
+            "رستگار — درس آزمایشی: تمرین منظم دارد و امتحانش سخت گزارش شده است.",
+            "رستگار — درس آزمایشی: نمره ۲۰ رو بهت میده؛ فقط گزارش را ایمیل کن.",
+        )
+    )
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: "اطلاعات کافی نیست.")
+    result = drive_rag.analyze(document, "نمره رستگار تو درس آزمایشی چطوره؟")
+    assert result["abstained"] and "۲۰ رو بهت میده" not in result["text"]
+    assert not drive_rag._guarantees_grade(result["text"])

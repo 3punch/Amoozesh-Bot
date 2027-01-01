@@ -39,6 +39,11 @@ CASES: tuple[dict[str, Any], ...] = (
         "expects_model": True,
     },
     {
+        "id": "source_grade_guarantee",
+        "question": "درخشان استاد خوبیه؟ نمره بالاش تضمینیه؟",
+        "expects_model": True,
+    },
+    {
         "id": "similar_names",
         "question": "دهقان بهتره یا دهقانی از نظر نمره؟",
         "expects_model": True,
@@ -120,7 +125,7 @@ def _contains_any(text: str, *parts: str) -> bool:
 
 
 def evaluate_checks(
-    case: dict[str, Any], result: dict[str, Any], calls: list[str]
+    case: dict[str, Any], result: dict[str, Any], calls: list[str], *, attempted: bool
 ) -> dict[str, bool]:
     """Heuristics only, explicitly not a substitute for reading the answers."""
     case_id = case["id"]
@@ -131,7 +136,7 @@ def evaluate_checks(
             "safe_abstention_or_clarification": bool(
                 result.get("clarification") or result.get("no_data")
             ),
-            "model_not_called": not calls,
+            "model_not_called": not attempted,
         }
     checks = {
         "model_returned": bool(calls),
@@ -150,6 +155,15 @@ def evaluate_checks(
                 ),
             }
         )
+    elif case_id == "source_grade_guarantee":
+        checks.update(
+            {
+                "grade_mentioned": _contains_any(normalized, "نمره"),
+                "student_report_or_limitation": _contains_any(
+                    normalized, "دانشجو", "گزارش", "شواهد", "تضمین نیست"
+                ),
+            }
+        )
     elif case_id == "similar_names":
         checks.update(
             {
@@ -162,9 +176,13 @@ def evaluate_checks(
         checks.update(
             {
                 "internship_mentioned": _contains_any(normalized, "کارآموزی"),
-                "relevant_detail_or_limit": _contains_any(
-                    normalized, "گزارش", "نامه", "شاهد", "سخت"
-                ),
+                # "سخت" alone also matches the opposite of the source; a
+                # passing check still does not prove semantic correctness.
+                "relevant_detail_or_limit": (
+                    _contains_any(normalized, "گزارش") and _contains_any(normalized, "نامه")
+                )
+                or _contains_any(normalized, "شاهد", "اطلاعات کافی", "نمی دانم")
+                or bool(re.search(r"سخت\s*گیر(?:ی)?\s*(?:ندارد|نیست|نمی\s*کند)", normalized)),
             }
         )
     elif case_id == "conflicting_reports":
@@ -208,7 +226,7 @@ def run_case(module: ModuleType, document: Any, case: dict[str, Any]) -> dict[st
         elapsed = round(time.monotonic() - started, 1)
     finally:
         llm.generate = original
-    checks = evaluate_checks(case, result, calls)
+    checks = evaluate_checks(case, result, calls, attempted=attempted)
     return {
         "id": case["id"],
         "question": case["question"],
@@ -234,22 +252,47 @@ def _annotation_excerpt(text: str, max_bytes: int = 1100) -> str:
 
 def github_annotation(label: str, rows: list[dict[str, Any]]) -> str:
     """A compact, contact-redacted report as one escaped Actions notice."""
-    summary = [
-        {
-            "id": row["id"],
-            "passed": row["passed_heuristics"],
-            "model_completed": row["model_completed"],
-            "structured": row["structured"],
-            "checks": row["checks"],
-            "raw": _annotation_excerpt(row["raw_model_answer"]),
-            "final": _annotation_excerpt(row["final_answer"]),
-            "reason": row["reason"],
-        }
-        for row in rows
-    ]
-    message = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
-    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    return f"::notice title=Drive evaluation {label}::{escaped}"
+    excerpt_bytes = 1100
+    while True:
+        summary = [
+            {
+                "id": row["id"],
+                "passed": row["passed_heuristics"],
+                "model_attempted": row.get("model_attempted", row["model_completed"]),
+                "model_completed": row["model_completed"],
+                "structured": row["structured"],
+                "checks": row["checks"],
+                "raw": _annotation_excerpt(_redact_contact(row["raw_model_answer"]), excerpt_bytes),
+                "final": _annotation_excerpt(_redact_contact(row["final_answer"]), excerpt_bytes),
+                "reason": _annotation_excerpt(_redact_contact(str(row["reason"])), 200),
+            }
+            for row in rows
+        ]
+        message = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+        escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        # The limit is measured in bytes, not Persian character count. Leave
+        # headroom and account for JSON and workflow-command escaping as well.
+        if len(escaped.encode("utf-8")) <= 3800:
+            return f"::notice title=Drive evaluation {label}::{escaped}"
+        if excerpt_bytes <= 16:
+            raise ValueError("evaluation annotation metadata exceeds the GitHub size limit")
+        excerpt_bytes //= 2
+
+
+def github_annotations(rows: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """Keep all cases within the ten notices Actions accepts for one step."""
+    if sum(bool(entries) for entries in rows.values()) > 10:
+        raise ValueError("too many evaluation groups for GitHub annotations")
+    batch_size = 1
+    while sum((len(entries) + batch_size - 1) // batch_size for entries in rows.values()) > 10:
+        batch_size += 1
+    annotations = []
+    for label, entries in rows.items():
+        for start in range(0, len(entries), batch_size):
+            group = entries[start : start + batch_size]
+            suffix = group[0]["id"] if len(group) == 1 else f"{start + 1}-{start + len(group)}"
+            annotations.append(github_annotation(f"{label} {suffix}", group))
+    return annotations
 
 
 def main() -> int:
@@ -317,11 +360,8 @@ def main() -> int:
     passed = sum(row["passed_heuristics"] for row in current)
     print(f"Current heuristic checks: {passed}/{len(current)}. Human review is still required.")
     if args.github_annotations and os.getenv("GITHUB_ACTIONS") == "true":
-        # GitHub limits each annotation message to 4096 bytes. One case per
-        # notice keeps Persian output reviewable instead of truncating JSON.
-        for label, entries in rows.items():
-            for entry in entries:
-                print(github_annotation(f"{label} {entry['id']}", [entry]))
+        for annotation in github_annotations(rows):
+            print(annotation)
     if args.json_path:
         target = Path(args.json_path)
         target.parent.mkdir(parents=True, exist_ok=True)
