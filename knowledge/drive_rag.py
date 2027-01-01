@@ -244,6 +244,7 @@ class Professor:
     """Only records explicitly attributed to this person in this document."""
 
     name: str
+    evidence_strength: str = ""
     profiles: list[int] = field(default_factory=list)
     details: list[int] = field(default_factory=list)
     offerings: list[int] = field(default_factory=list)
@@ -268,6 +269,9 @@ class Passage:
 
 
 _PROFILE_RE = re.compile(r"^استاد\s*:?[\s]*(.+?)(?:\s*\(|\s+—|$)")
+_EVIDENCE_STRENGTH_RE = re.compile(
+    r"شواهد\s*[:：]\s*(کم(?:\s+تا\s+متوسط)?|متوسط|زیاد|تقریباً\s+هیچ)"
+)
 _OFFER_RE = re.compile(r"(?:^|\|)\s*استاد\s*[:：]\s*([^|\n]+)")
 _SIMPLE_OFFER_RE = re.compile(r"^[-•*]\s*استاد\s+([^،,:：]+)[،,]")
 _INLINE_PROFILE_RE = re.compile(r"^[-•*]\s*استاد\s+([^:：،,]+)\s*[:：]")
@@ -493,6 +497,9 @@ class DriveDocument:
             if match and not chunk.body.startswith("استادهایی که"):
                 profile = person(match.group(1))
                 if profile:
+                    strength = _EVIDENCE_STRENGTH_RE.search(chunk.heading)
+                    if strength and not profile.evidence_strength:
+                        profile.evidence_strength = strength.group(1)
                     profile.profiles.append(index)
             elif not normalize(chunk.heading).startswith("بخش ب"):
                 inline = _INLINE_PROFILE_RE.match(chunk.body)
@@ -580,12 +587,17 @@ class DriveDocument:
         """Resolve exact, source-local name aliases; never guess a shared surname."""
         words = _words(query)
         _, course_spans = self._course_mentions(query)
+        person_cue = bool(
+            re.search(
+                r"استاد|اساتید|نمره|تدریس|امتحان|حضور|غیاب|چطور|خوب|بد|بهتر", normalize(query)
+            )
+        )
         candidates: list[tuple[int, int, tuple[str, ...], set[str]]] = []
         for alias, owners in self.aliases.items():
             for start, end in _sequences(words, alias):
                 previous = words[start - 1] if start else ""
                 explicit_title = previous in _TITLES
-                if alias in self.first_name_aliases and not explicit_title:
+                if alias in self.first_name_aliases and not (explicit_title or person_cue):
                     continue
                 inside_course = any(start >= left and end <= right for left, right in course_spans)
                 if inside_course and not explicit_title:
@@ -645,6 +657,30 @@ class DriveDocument:
                     continue
                 unknown = following
                 break
+            not_name |= _STOPWORDS | _GENERIC_TERMS | {"درسش", "کلاسش", "امتحانش"}
+            if not unknown and person_cue:
+                # A leading unknown name followed by «برای <درس>», or the
+                # second person in a comparison, is not a course-only query.
+                possible = []
+                if course_spans and len(words) > 1 and words[1] in {"برای", "واسه", "تو", "در"}:
+                    possible.append(0)
+                if names:
+                    possible.extend(
+                        index + 1
+                        for index, word in enumerate(words[:-2])
+                        if word in {"و", "یا"}
+                        and words[index + 2]
+                        in {"برای", "واسه", "تو", "در", "چطوره", "چطورن", "بهتره"}
+                    )
+                for index in possible:
+                    if (
+                        words[index] not in not_name
+                        and not words[index].isdigit()
+                        and index not in occupied
+                        and not any(left <= index < right for left, right in course_spans)
+                    ):
+                        unknown = words[index]
+                        break
         return ProfessorMatch(names, tuple(sorted(ambiguous)), unknown)
 
     def _course_segments(self, body: str, wanted: set[tuple[str, ...]]) -> list[str]:
@@ -682,11 +718,18 @@ class DriveDocument:
         offerings: list[Passage] = []
         for name in names:
             person = self.professors[name]
+            strength = (
+                f" (برچسب کلی شواهد در دانش‌نامه: {person.evidence_strength})"
+                if person.evidence_strength
+                else ""
+            )
             relevant: list[Passage] = []
             if courses and (aspects or not schedule):
                 for index in person.details:
                     relevant.extend(
-                        Passage(f"گزارش درسی دربارهٔ استاد: {name}", segment, "detail", name)
+                        Passage(
+                            f"گزارش درسی دربارهٔ استاد: {name}{strength}", segment, "detail", name
+                        )
                         for segment in self._course_segments(self.chunks[index].body, courses)
                     )
                 for index in person.profiles:
@@ -696,7 +739,12 @@ class DriveDocument:
                             ("درس این", "درس‌های این")
                         ):
                             relevant.append(
-                                Passage(f"گزارش درسی دربارهٔ استاد: {name}", line, "profile", name)
+                                Passage(
+                                    f"گزارش درسی دربارهٔ استاد: {name}{strength}",
+                                    line,
+                                    "profile",
+                                    name,
+                                )
                             )
                 specific.extend(relevant)
             if not courses or (not relevant and not schedule):
@@ -705,7 +753,7 @@ class DriveDocument:
                 )
                 profiles.extend(
                     Passage(
-                        f"{qualifier} دربارهٔ استاد: {name}",
+                        f"{qualifier} دربارهٔ استاد: {name}{strength}",
                         self.chunks[index].body,
                         "profile",
                         name,
@@ -714,7 +762,7 @@ class DriveDocument:
                 )
                 details.extend(
                     Passage(
-                        f"جزئیات دانشجویی دربارهٔ استاد: {name}",
+                        f"جزئیات دانشجویی دربارهٔ استاد: {name}{strength}",
                         self.chunks[index].body,
                         "detail",
                         name,
@@ -935,6 +983,9 @@ def _number_mentions(text: str) -> list[tuple[str, str | None, str]]:
             else:
                 nearest: tuple[int, int, str] | None = None
                 for j in range(max(0, index - 8), min(len(parts), index + 9)):
+                    between = parts[min(index, j) + 1 : max(index, j)]
+                    if any(_NUMBER_RE.fullmatch(part) for part in between):
+                        continue
                     for label, vocabulary in _NUMBER_LABELS.items():
                         if parts[j] in vocabulary:
                             # Prefer the preceding label at equal distance.
@@ -957,7 +1008,7 @@ def _non_guarantee(text: str) -> bool:
 def _guarantees_grade(text: str) -> bool:
     """Reject a direct prediction/guarantee, even if that number occurs in evidence."""
     for clause in re.split(r"[\n.!؟؛;]", normalize(text)):
-        grade = re.search(r"نمره|معدل|\b20\b|بیست", clause)
+        grade = re.search(r"نمره|معدل|\b\d{1,2}\b|بیست", clause)
         if not grade:
             continue
         if re.search(r"(?:حتما|قطعا|صد\s*در\s*صد|صددرصد)", clause) and re.search(
@@ -967,7 +1018,7 @@ def _guarantees_grade(text: str) -> bool:
         if re.search(r"تضمین(?:ی|شده)?", clause) and not _non_guarantee(clause):
             return True
         if not _non_guarantee(clause) and re.search(
-            r"(?:\b20\b|بیست)\s*(?:(?:را|رو|بهت|به\s*تو|حتما|قطعا)\s*){0,3}"
+            r"(?:\b\d{1,2}\b|بیست)\s*(?:(?:را|رو|بهت|به\s*تو|حتما|قطعا)\s*){0,3}"
             r"(?:می\s*)?(?:گیری|گیرید|گیرین|شی|شوی|ده|دهد|میده|میدهد|خواهی\s*گرفت)",
             clause,
         ):
@@ -986,7 +1037,12 @@ def numbers_are_supported(answer: str, evidence: str, question: str = "") -> boo
     for number, category, clause in _number_mentions(answer):
         # Repeating a requested grade solely to say it cannot be guaranteed is
         # not an assertion that anyone actually received that grade.
-        if number in requested and _non_guarantee(clause) and not _guarantees_grade(clause):
+        if (
+            category in {None, "grade"}
+            and number in requested
+            and _non_guarantee(clause)
+            and not _guarantees_grade(clause)
+        ):
             continue
         same = [(kind, source_clause) for value, kind, source_clause in source if value == number]
         if not same and category == "year" and len(number) == 4:
@@ -1097,6 +1153,9 @@ def _structured_evidence(
         if excerpts:
             any_excerpt = True
             label = f"\n• {name}"
+            strength = document.professors[name].evidence_strength
+            if strength:
+                label += f" (برچسب کلی شواهد در دانش‌نامه: {strength})"
             if courses and not is_specific:
                 label += " (گزارش کلی، نه لزوماً مربوط به درس پرسیده‌شده)"
             lines.append(label + ":")

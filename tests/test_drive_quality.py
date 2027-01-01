@@ -258,6 +258,9 @@ def test_grade_guarantees_are_rejected_even_when_twenty_is_a_real_grade() -> Non
     assert drive_rag._guarantees_grade("۲۰ رو بهت میده")
     assert not drive_rag._guarantees_grade("نمره ۲۰ تضمین نیست")
     assert drive_rag.numbers_are_supported("نمره ۲۰ تضمین نیست", "تدریس دقیق است.", "۲۰ می‌گیرم؟")
+    assert not drive_rag.numbers_are_supported(
+        "ظرفیت ۲۰ است و نمره تضمین نیست.", "ظرفیت ۲۵ است.", "۲۰ می‌گیرم؟"
+    )
 
 
 def test_fallback_does_not_repeat_private_or_instruction_like_text(monkeypatch) -> None:
@@ -376,3 +379,44 @@ def test_only_missing_part_of_a_multipart_question_is_marked_unknown(monkeypatch
     assert "توضیح روشن و دقیق" in result["text"]
     assert "دربارهٔ نمره‌دهی شاهد مشخصی" in result["text"]
     assert "تضمین" in result["text"]
+
+
+def test_source_evidence_strength_is_reported_as_the_documents_label(document, monkeypatch) -> None:
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: "این مورد در اطلاعات موجود نیست.")
+    result = drive_rag.analyze(document, "رستگار خوبه؟")
+    assert result["structured"]
+    assert "برچسب کلی شواهد در دانش‌نامه: متوسط" in result["text"]
+
+
+def test_first_name_with_teacher_context_is_unique_or_explicitly_ambiguous(
+    document, monkeypatch
+) -> None:
+    resolved = document.identify_professors("آرش نمره‌دهیش چطوره؟")
+    assert resolved.names == ("آرش احمدی",) and not resolved.ambiguous
+    snapshot = drive_rag.DriveDocument.from_path(ROOT / "knowledge/drive_knowledge.txt")
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: pytest.fail("ambiguous first name"))
+    result = drive_rag.analyze(snapshot, "حمید نمره‌دهیش چطوره؟")
+    assert (
+        result["clarification"]
+        and "حمید رزاقی" in result["text"]
+        and "حمید رسولی" in result["text"]
+    )
+
+
+def test_numeric_guard_does_not_confuse_course_number_with_unit_count() -> None:
+    evidence = "ریاضی عمومی ۲: ۳ واحد؛ پیش‌نیاز: ریاضی عمومی ۱."
+    assert drive_rag.numbers_are_supported(
+        "ریاضی عمومی ۲، ۳ واحد است و پیش‌نیاز آن ریاضی عمومی ۱ است.", evidence
+    )
+    assert drive_rag._guarantees_grade("نمره ۱۸ می‌گیری")
+
+
+def test_unknown_comparison_partner_or_leading_name_is_not_silently_ignored(monkeypatch) -> None:
+    document = drive_rag.DriveDocument.from_path(ROOT / "knowledge/drive_knowledge.txt")
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: pytest.fail("unidentified person"))
+    for query in (
+        "لطفی و ناشناختهزرین برای بهینه سازی خطی بهترن؟",
+        "ناشناختهزرین برای ریاضی عمومی ۲ چطوره؟",
+    ):
+        result = drive_rag.analyze(document, query)
+        assert result["no_data"] and not result["model_called"]
