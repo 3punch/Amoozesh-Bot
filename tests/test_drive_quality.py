@@ -426,3 +426,20 @@ def test_model_output_with_contact_details_is_not_sent(document, monkeypatch) ->
     monkeypatch.setattr(llm, "generate", lambda *_a, **_k: "تدریس خوب است؛ student@example.com")
     result = drive_rag.analyze(document, "تدریس رستگار چطوره؟")
     assert result["structured"] and "student@example.com" not in result["text"]
+
+
+def test_model_cannot_invent_a_ranking_between_two_separate_student_reports(monkeypatch) -> None:
+    document = drive_rag.DriveDocument.from_path(ROOT / "knowledge/drive_knowledge.txt")
+    monkeypatch.setattr(
+        llm,
+        "generate",
+        lambda *_a, **_k: (
+            "کاملیا دهقانی از نظر نمره قطعاً بهتر از سهیلا دهقان است؛ هر دو نمره‌دهی خوبی دارند."
+        ),
+    )
+    result = drive_rag.analyze(document, "دهقان بهتره یا دهقانی از نظر نمره؟")
+    assert result["structured"]
+    assert "سهیلا دهقان چناری" in result["text"]
+    assert "کاملیا دهقانی کهنه‌شهری" in result["text"]
+    assert "قطعاً بهتر" not in result["text"]
+    assert "رتبه‌بندی قطعی نمی‌شود" in result["text"]

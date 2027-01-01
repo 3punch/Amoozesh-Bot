@@ -224,6 +224,14 @@ def run_case(module: ModuleType, document: Any, case: dict[str, Any]) -> dict[st
     }
 
 
+def _annotation_excerpt(text: str, max_bytes: int = 1100) -> str:
+    text = " ".join(text.split())
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[: max_bytes - 3].decode("utf-8", errors="ignore") + "…"
+
+
 def github_annotation(label: str, rows: list[dict[str, Any]]) -> str:
     """A compact, contact-redacted report as one escaped Actions notice."""
     summary = [
@@ -233,8 +241,8 @@ def github_annotation(label: str, rows: list[dict[str, Any]]) -> str:
             "model_completed": row["model_completed"],
             "structured": row["structured"],
             "checks": row["checks"],
-            "raw": row["raw_model_answer"][:900],
-            "final": row["final_answer"][:900],
+            "raw": _annotation_excerpt(row["raw_model_answer"]),
+            "final": _annotation_excerpt(row["final_answer"]),
             "reason": row["reason"],
         }
         for row in rows
@@ -309,8 +317,11 @@ def main() -> int:
     passed = sum(row["passed_heuristics"] for row in current)
     print(f"Current heuristic checks: {passed}/{len(current)}. Human review is still required.")
     if args.github_annotations and os.getenv("GITHUB_ACTIONS") == "true":
+        # GitHub limits each annotation message to 4096 bytes. One case per
+        # notice keeps Persian output reviewable instead of truncating JSON.
         for label, entries in rows.items():
-            print(github_annotation(label, entries))
+            for entry in entries:
+                print(github_annotation(f"{label} {entry['id']}", [entry]))
     if args.json_path:
         target = Path(args.json_path)
         target.parent.mkdir(parents=True, exist_ok=True)

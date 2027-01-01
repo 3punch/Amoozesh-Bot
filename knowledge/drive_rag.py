@@ -1178,6 +1178,8 @@ def _structured_evidence(
     if not any_excerpt:
         return ""
     lines.append("\nاین‌ها نظرهای دانشجویان‌اند، نه ارزیابی رسمی؛ ممکن است با درس و ترم تغییر کنند.")
+    if len(names) > 1:
+        lines.append("این گزارش‌ها لزوماً هم‌درس و هم‌ترم نیستند؛ از آن‌ها رتبه‌بندی قطعی نمی‌شود کرد.")
     if "grade" in wanted:
         lines.append("از این گزارش‌ها نمی‌شود گرفتن نمرهٔ مشخصی را تضمین کرد.")
     return "\n".join(lines)
@@ -1327,6 +1329,7 @@ def analyze(document: DriveDocument | None, query: str) -> dict:
     )
     if evidence_answer and (
         invalid
+        or len(match.names) > 1
         or no_specific_grade
         or disagreement_omitted
         or _answer_misses_evidence(query, text, evidence_answer)

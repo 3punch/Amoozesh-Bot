@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import llm
 import pytest
 from knowledge import drive_rag
@@ -75,3 +77,20 @@ def test_report_redacts_contact_and_escapes_actions_commands(monkeypatch) -> Non
     assert annotation.startswith("::notice title=Drive evaluation current::")
     assert "\n" not in annotation and "student@example.com" not in annotation
     assert "[contact removed]" in annotation
+
+
+def test_individual_annotation_keeps_persian_output_within_github_byte_limit() -> None:
+    row = {
+        "id": "long_case",
+        "passed_heuristics": True,
+        "model_completed": True,
+        "structured": True,
+        "checks": {"ok": True},
+        "raw_model_answer": "متن طولانی " * 500,
+        "final_answer": "پاسخ طولانی " * 500,
+        "reason": "ok",
+    }
+    annotation = eval_drive.github_annotation("current long_case", [row])
+    payload = annotation.split("::", 2)[2]
+    assert len(payload.encode("utf-8")) < 4096
+    assert json.loads(payload)[0]["final"].endswith("…")
