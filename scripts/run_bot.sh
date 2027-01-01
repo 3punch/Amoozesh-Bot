@@ -56,9 +56,9 @@ while :; do
   fi
   [ "$run_minutes" -gt "$BOT_RUN_MINUTES" ] && run_minutes=$BOT_RUN_MINUTES
 
-  if [ "${KNOWLEDGE_SOURCE:-legacy}" = "drive" ] && \
-     [ ! -s "${DRIVE_KNOWLEDGE_PATH:-.state/drive_knowledge.txt}" ]; then
-    log "دانش‌نامهٔ Drive وجود ندارد؛ از دادهٔ قدیمی استفاده نمی‌شود."
+  if [ "${KNOWLEDGE_SOURCE:-drive}" = "drive" ] && \
+     [ ! -s "${DRIVE_KNOWLEDGE_PATH:-knowledge/drive_knowledge.txt}" ]; then
+    log "نسخهٔ دانش‌نامه وجود ندارد؛ از دادهٔ قدیمی استفاده نمی‌شود."
     exit 1
   fi
   if remote_changed; then

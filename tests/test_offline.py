@@ -934,6 +934,17 @@ def test_workflows():
     )
     check("مدل محلی gemma3:4b تنظیم شده", "MODEL_NAME: gemma3:4b" in yml)
     check(
+        "فقط توکن تلگرام Secret دستی لازم دارد",
+        "secrets.TELEGRAM_BOT_TOKEN" in yml
+        and "secrets.GOOGLE_SERVICE_ACCOUNT_JSON" not in yml
+        and "secrets.GOOGLE_DRIVE_FILE_ID" not in yml,
+    )
+    check(
+        "نسخهٔ دانش‌نامه در مخزن منبع پاسخ است",
+        "DRIVE_KNOWLEDGE_PATH: knowledge/drive_knowledge.txt" in yml
+        and pathlib.Path("knowledge/drive_knowledge.txt").is_file(),
+    )
+    check(
         "پرچم قدیمیِ پاسخ داده‌محور حذف شده",
         "MODEL_SUMMARY" not in yml and "DEEP_MODE" not in yml,
     )
@@ -1406,6 +1417,8 @@ def isolate_environment() -> None:
     os.environ.pop("OPENROUTER_API_KEY", None)
     # تست‌ها نباید به فعال بودن API ابری وابسته باشند.
     os.environ["ENABLE_CLOUD_API"] = "0"
+    # This legacy standalone suite covers the explicitly selected older path.
+    os.environ["KNOWLEDGE_SOURCE"] = "legacy"
     os.environ["QUOTA_PERSIST"] = "0"
     os.environ.pop("GITHUB_TOKEN", None)
     os.environ.pop("GITHUB_REPOSITORY", None)

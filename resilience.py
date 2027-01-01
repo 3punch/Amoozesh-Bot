@@ -99,8 +99,8 @@ def health_check(
     else:
         checks["token"] = True
 
-    if os.getenv("KNOWLEDGE_SOURCE", "legacy").strip().lower() == "drive":
-        document = Path(os.getenv("DRIVE_KNOWLEDGE_PATH", ".state/drive_knowledge.txt"))
+    if os.getenv("KNOWLEDGE_SOURCE", "drive").strip().lower() == "drive":
+        document = Path(os.getenv("DRIVE_KNOWLEDGE_PATH", "knowledge/drive_knowledge.txt"))
         if not document.is_absolute():
             document = base / document
         try:

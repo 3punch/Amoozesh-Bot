@@ -1,4 +1,4 @@
-"""Retrieve relevant passages from the private Drive document for local Ollama.
+"""Retrieve relevant passages from the Drive-sourced knowledge document for local Ollama.
 
 This deliberately does not consult the repository's older course/professor
 indexes. A missing document or missing evidence must never silently fall back to
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import llm
 
-DEFAULT_PATH = ".state/drive_knowledge.txt"
+DEFAULT_PATH = "knowledge/drive_knowledge.txt"
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 CONTEXT_CHARS = int(os.getenv("DRIVE_CONTEXT_CHARS", "5500"))
 MAX_CHUNKS = 12
@@ -228,7 +228,7 @@ class Chunk:
 
 
 class DriveDocument:
-    """A small in-memory lexical index, rebuilt from the downloaded document."""
+    """A small in-memory lexical index rebuilt from the knowledge document."""
 
     def __init__(self, text: str):
         if not text.strip():
