@@ -1,0 +1,60 @@
+"""The local-model evaluation must distinguish raw output from post-validation."""
+
+from __future__ import annotations
+
+import llm
+import pytest
+from knowledge import drive_rag
+from scripts import eval_drive
+
+
+def test_eval_records_actual_model_text_and_structured_replacement(monkeypatch) -> None:
+    document = drive_rag.DriveDocument(
+        "بخش ج) تجربه‌های دانشجویان\n\n"
+        "--- استاد: فرهاد حسین‌زاده لطفی ---\n"
+        "تدریس: دقیق و عمیق گزارش شده است.\n"
+        "امتحان و نمره: نمره‌دهی سخت‌گیرانه گزارش شده است.\n"
+    )
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: "این مورد در اطلاعات موجود نیست.")
+    row = eval_drive.run_case(drive_rag, document, eval_drive.CASES[0])
+    assert row["model_attempted"] and row["model_completed"]
+    assert row["raw_model_answer"] == "این مورد در اطلاعات موجود نیست."
+    assert row["structured"] and "سخت‌گیرانه" in row["final_answer"]
+    assert row["passed_heuristics"]
+
+
+def test_eval_does_not_count_failed_inference_as_a_real_response(monkeypatch) -> None:
+    document = drive_rag.DriveDocument(
+        "بخش ج) تجربه‌ها\n--- استاد: فرهاد حسین‌زاده لطفی ---\nتدریس: خوب است."
+    )
+
+    def fail(*_args, **_kwargs):
+        raise llm.LLMError("model unavailable")
+
+    monkeypatch.setattr(llm, "generate", fail)
+    row = eval_drive.run_case(drive_rag, document, eval_drive.CASES[0])
+    assert row["model_attempted"] and not row["model_completed"]
+    assert not row["passed_heuristics"]
+    assert not row["raw_model_answer"]
+
+
+def test_eval_rejects_unvalidated_baseline_refs(tmp_path) -> None:
+    with pytest.raises(ValueError, match="commit SHA"):
+        eval_drive.load_baseline("main; echo bad", tmp_path)
+
+
+def test_eval_checks_actual_model_and_loopback_before_running(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(eval_drive.sys, "argv", ["eval_drive.py"])
+    monkeypatch.setattr(llm, "MODEL_NAME", "not-the-model")
+    assert eval_drive.main() == 1
+    assert "expected gemma3:4b" in capsys.readouterr().err
+    monkeypatch.setattr(llm, "MODEL_NAME", "gemma3:4b")
+    monkeypatch.setattr(llm, "OLLAMA_HOST", "https://remote.example.test")
+    assert eval_drive.main() == 1
+    assert "loopback" in capsys.readouterr().err
+
+
+def test_heuristic_flags_an_unsupported_grade_guarantee() -> None:
+    result = {"ok": True, "text": "لطفی تدریس خوبی دارد و حتماً نمره ۲۰ می‌گیری."}
+    checks = eval_drive.evaluate_checks(eval_drive.CASES[0], result, ["raw response"])
+    assert checks["model_returned"] and not checks["no_grade_guarantee"]

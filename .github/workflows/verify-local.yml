@@ -1,12 +1,21 @@
-name: Verify Local AI (GitHub Actions)
+name: Verify Drive Answers with Local AI
 
-# بررسی سرتاسری بدون پیام‌رسان و بدون هیچ سرویس خارجی:
-# مدل محلی را روی runner مهمان نصب می‌کند و چند پرسش طلایی را از مسیر واقعی
-# deep.analyze (شامل لایهٔ ادعاهای مستند) می‌پرسد.
-# Actions → Verify Local AI (GitHub Actions) → Run workflow
+# Isolated from the Telegram bot: real gemma3:4b inference on the committed
+# Drive snapshot, including raw model outputs and final post-validation answers.
+# On PRs it also compares the base commit with the same model and questions.
+# No Telegram token, cloud API, or production polling is involved.
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'knowledge/drive_rag.py'
+      - 'knowledge/drive_knowledge.txt'
+      - 'llm.py'
+      - 'scripts/eval_drive.py'
+      - 'scripts/ensure_ollama_model.sh'
+      - '.github/workflows/verify-local.yml'
 
 permissions:
   contents: read
@@ -14,32 +23,31 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       MODEL_NAME: gemma3:4b
-      OLLAMA_HOST: http://127.0.0.1:11434
+      OLLAMA_HOST: http://127.0.0.1:11435
       OLLAMA_KEEP_ALIVE: 6h
       OLLAMA_NUM_PARALLEL: "1"
       NUM_CTX: "8192"
-      MAX_TOKENS: "512"
-      DEEP_NUM_CTX: "8192"
-      DEEP_MAX_TOKENS: "500"
-      DEEP_TIMEOUT: "900"
+      DRIVE_MAX_TOKENS: "500"
+      DRIVE_LLM_TIMEOUT: "600"
       THINK: "0"
       API_KEY: ""
       ENABLE_CLOUD_API: "0"
-      CLAIM_RAG: "1"
-      KNOWLEDGE_INDEX: knowledge_index.json
+      BASELINE_REF: ${{ github.event.pull_request.base.sha }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
 
-      - name: Install Python Dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
@@ -57,13 +65,20 @@ jobs:
           MIN_DISK_GIB: "8"
         run: bash scripts/ensure_ollama_model.sh
 
-      - name: Verify local-only configuration
+      - name: Test current Drive path and compare baseline
         run: |
-          echo "MODEL_NAME=$MODEL_NAME"
-          echo "API_KEY=${API_KEY:-<empty>}"
-          echo "ENABLE_CLOUD_API=$ENABLE_CLOUD_API"
-          test -z "${API_KEY:-}" || { echo "::error::کلید API خارجی تنظیم شده است"; exit 1; }
-          python -c "import json; d=json.load(open('knowledge_index.json',encoding='utf-8')); print('claims:', d['counts'])"
+          test -z "${API_KEY:-}" || { echo "::error::External API key must remain empty"; exit 1; }
+          if [ -n "${BASELINE_REF:-}" ]; then
+            python scripts/eval_drive.py --baseline-ref "$BASELINE_REF" --json artifacts/drive-eval.json
+          else
+            python scripts/eval_drive.py --json artifacts/drive-eval.json
+          fi
 
-      - name: Run deep analysis with claim RAG
-        run: python scripts/eval_deep.py --provider local --limit 3 --show --threshold 0
+      - name: Upload raw and final answers for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drive-local-evaluation
+          path: artifacts/drive-eval.json
+          if-no-files-found: warn
+          retention-days: 7
