@@ -730,6 +730,21 @@ class DataStore:
             "reason": reason,
         }
 
+    def resolve_course_candidates(self, query: str) -> list[str]:
+        """نام‌های رسمی دروسی که پرسش می‌تواند به آن‌ها اشاره کند (کل جدول ارائه).
+
+        از همان تطبیق فازیِ بازیابی دروس استفاده می‌کند: دقیقاً یک نام ⇒ هویت درس
+        روشن است؛ بیش از یکی ⇒ مبهم (باید روشن‌سازی شود)؛ صفر ⇒ یافت نشد. این
+        کار نمی‌گذارد نام کوتاه («ساختمان داده») بی‌صدا به یک درس تعبیر شود یا
+        تعیین حکم مجاز بودنِ درسِ حل‌نشده به مدل واگذار گردد.
+        """
+        names: list[str] = []
+        for row in self.match_courses(self.keywords(query)):
+            name = str(row.get("نام درس", "")).strip()
+            if name and name not in names:
+                names.append(name)
+        return names
+
     def check_eligibility(self, query: str) -> str:
         """اگر سوال «آیا درس X برای ورودی Y مجاز است؟» باشد، پاسخ قطعی را برمی‌گرداند."""
         info = self.eligibility_info(query)
@@ -816,12 +831,27 @@ class DataStore:
     # ---------- قالب‌بندی
 
     @staticmethod
+    def _units_text(row: pd.Series) -> str:
+        """«۳ نظری + ۱ عملی» از ستون‌های رسمی واحد (خالی اگر ثبت نشده)."""
+        parts = []
+        for column, label in (("تعداد واحد نظری", "نظری"), ("تعداد واحد عملی", "عملی")):
+            value = str(row.get(column, "")).strip()
+            if value.lower() in ("", "nan", "none"):
+                continue
+            if value.endswith(".0"):
+                value = value[:-2]
+            if value not in ("0", ""):
+                parts.append(f"{value} {label}")
+        return " + ".join(parts)
+
+    @staticmethod
     def _format_course(row: pd.Series) -> str:
         cells = [
             str(row.get("نام درس", "")).strip(),
             f"استاد: {str(row.get('استاد', '')).strip()}",
             str(row.get("زمان‌بندی تشکیل کلاس", "")).strip(),
             f"ورودی مجاز: {str(row.get('ورودی مجاز به اخذ', '')).strip()}",
+            f"واحد: {DataStore._units_text(row)}",
             f"پیش‌نیاز: {str(row.get('پیشنیاز درس', '')).strip()}",
             f"ظرفیت: {str(row.get('حداکثر ظرفیت', '')).strip()}",
         ]

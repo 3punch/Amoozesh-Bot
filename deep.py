@@ -30,7 +30,7 @@ import api_llm
 import distilled
 import fallback
 import llm
-from prompts import build_analysis_messages
+from prompts import ABSTENTION_LINE, ABSTENTION_MARKERS, build_analysis_messages
 from retrieval import normalize, prioritize_comments
 
 DEEP_CONTEXT_CHARS = int(os.getenv("DEEP_CONTEXT_CHARS", "14000"))
@@ -51,7 +51,7 @@ RAW_COMMENT_MIN_SHARE = float(os.getenv("DEEP_RAW_COMMENT_SHARE", "0.4") or 0.4)
 GUARANTEED_DETAILED_COMMENTS = int(os.getenv("DEEP_DETAILED_COMMENTS", "3") or 3)
 # یادداشت شفاف درباره‌ی نظرهایی که در بودجه‌ی زمینه جا نشدند (بدون بریدن وسط جمله).
 NOTE_OMITTED_SAMPLE = "(برای بودجه‌ی زمینه، {omitted} نظر دیگر کامل نیامد.)"
-RAW_COMMENTS_TITLE = "متن کامل نظرات دانشجویان (بدون ویرایش)"
+RAW_COMMENTS_TITLE = "متن نظرات دانشجویان (آرشیو بدون تاریخ؛ ممکن است قدیمی باشد)"
 # لایهٔ ادعاهای مستند (RAG): با جایگزینی knowledge_index.json بدون آموزش مجدد به‌روز می‌شود.
 CLAIM_RAG = os.getenv("CLAIM_RAG", "1") == "1"
 CLAIM_RAG_CHARS = int(os.getenv("CLAIM_RAG_CHARS", "1600"))
@@ -84,6 +84,29 @@ def _find_sequence(query_tokens: list[str], needle: list[str], occupied: set[int
     return -1
 
 
+def _known_professor_names(store) -> list[str]:
+    """نام همه‌ی استادانِ قابل‌شناسایی: شناسنامه‌های professors.txt + پروفایل‌های ایندکس ادعا.
+
+    ایندکس (knowledge_index.json) ممکن است استادهایی داشته باشد که در professors.txt
+    نیستند؛ بدون این یکسان‌سازی، پرسش درباره‌ی آن‌ها «بی‌نام» می‌ماند و به مسیر
+    ضعیفِ مدل می‌رود. فقط نام‌های تازه اضافه می‌شوند تا شمارش مالکیت نام‌خانوادگی
+    و رفتار شناسایی پیشین دست‌نخورده بماند.
+    """
+    names = [p.name for p in store.professors]
+    seen = set(names)
+    try:
+        from knowledge import rag
+
+        profiles = rag.load().get("profiles", {})
+        for name in profiles:
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+    except ImportError:
+        pass
+    return names
+
+
 def _names_in_query(store, query: str) -> list[str]:
     """استادهایی که نامشان در پرسش آمده، به همان ترتیبی که پرسیده شده.
 
@@ -97,16 +120,19 @@ def _names_in_query(store, query: str) -> list[str]:
         return []
 
     # تعداد مالکیت هر نام‌خانوادگی؛ برای جدا کردن نام‌شناس از نام مشترک.
+    # نام‌ها از اجتماع شناسنامه‌ها و ایندکس ادعا می‌آیند تا استادانِ فقط-ایندکس هم
+    # شناسایی شوند (پوشش کامل ایندکس، نه فقط professors.txt).
+    names = _known_professor_names(store)
     owners: dict[str, int] = {}
-    for professor in store.professors:
-        tokens = normalize(professor.name).split()
+    for prof_name in names:
+        tokens = normalize(prof_name).split()
         if tokens:
             owners[tokens[-1]] = owners.get(tokens[-1], 0) + 1
 
     found: list[tuple[int, str]] = []
     occupied: set[int] = set()
-    for professor in store.professors:
-        tokens = normalize(professor.name).split()
+    for prof_name in names:
+        tokens = normalize(prof_name).split()
         if not tokens:
             continue
         surname = tokens[-1]
@@ -139,10 +165,233 @@ def _names_in_query(store, query: str) -> list[str]:
         if position >= 0:
             # واژه‌های نام را مصرف‌شده علامت بزن تا استاد دیگری آن‌ها را نگیرد.
             occupied.update(range(position, min(position + width, len(query_tokens))))
-            found.append((position, professor.name))
+            found.append((position, prof_name))
 
     found.sort()
     return [name for _, name in found][:MAX_PROFESSORS]
+
+
+# ---------------------------------------------------------------- روشن‌سازی و خودداری
+
+# اشاره‌ی ضمیر به استادِ قبلی («ایشون»، «غیابش»، «این استاد») بدون نام صریح.
+_ANAPHORA_RE = re.compile(
+    r"(?:ایشون|ایشان|اون استاد|این استاد|همون استاد|اون دکتر|این دکتر)"
+    r"|(?:نمره|امتحان|حضور|غیاب|تدریس|کلاس|اخلاق|رفتار|جزوه|سوال|درس)\s?ش(?:\s|$|و|ه|ون)"
+)
+FOLLOWUP_TTL_SECONDS = 600  # مرجع گفتگو فقط ۱۰ دقیقه معتبر است
+
+
+def followup_reference(
+    store, query: str, last_name: str | None, last_ts: float | None, now: float | None = None
+) -> str | None:
+    """استادِ آخرین پرسشِ همین گفتگو، وقتی پرسش جدید فقط ضمیر دارد.
+
+    هسته‌ی مشترک تلگرام/بله: اگر پرسش نام صریح دارد یا اشاره‌ی ضمیر ندارد،
+    یا مرجع کهنه است، None برمی‌گردد (رفتار قبلی دست‌نخورده می‌ماند).
+    """
+    if not last_name or last_ts is None:
+        return None
+    if (time.time() if now is None else now) - last_ts > FOLLOWUP_TTL_SECONDS:
+        return None
+    if _names_in_query(store, query):
+        return None
+    if not _ANAPHORA_RE.search(normalize(query)):
+        return None
+    return last_name
+
+
+# لقب + نامِ ناشناخته: پرسش درباره‌ی استادی که در آرشیو نیست نباید با شواهد ضعیف
+# («نزدیک‌ترین شناسنامه») به مدل برسد؛ باید روشن‌سازی/خودداری قطعی شود.
+_HONORIFIC_RE = re.compile(r"(?:استاد|دکتر|اقای|خانم|مهندس)\s+([^\s،.؟?!]+)")
+# واژه‌هایی که پس از لقب می‌آیند ولی نام شخص نیستند (پرسش عمومی درباره‌ی استادها).
+_GENERIC_AFTER_HONORIFIC = frozenset(
+    {
+        "خوب",
+        "بد",
+        "بهترین",
+        "خوبه",
+        "خوبی",
+        "بدی",
+        "چطوره",
+        "چطور",
+        "چیه",
+        "کیه",
+        "کی",
+        "کدوم",
+        "کدام",
+        "ها",
+        "های",
+        "و",
+        "یا",
+        "این",
+        "اون",
+        "همون",
+        "هر",
+        "همه",
+        "درس",
+        "است",
+        "هست",
+        "هستن",
+        "هستند",
+        "باشه",
+        "کیان",
+        "چیان",
+        "داریم",
+        "دارن",
+        "دارند",
+        "گرفتم",
+        "بگیرم",
+        "پیشنهاد",
+        "معرفی",
+        # حروف اضافه/واژه‌های ربط که پس از لقب می‌آیند ولی نام شخص نیستند
+        # («استاد برای ریاضی…»، «استاد از کجا…»)؛ نام شخصی واقعی توکن جداست.
+        "برای",
+        "از",
+        "به",
+        "با",
+        "که",
+        "را",
+        "رو",
+        "هم",
+        "مثل",
+        "درباره",
+        "راجع",
+        "سراغ",
+        "تو",
+        "توی",
+        "چی",
+        "چه",
+        "کجا",
+        "داری",
+        "داره",
+        "هستش",
+        "میشناسی",
+        "می‌شناسی",
+    }
+)
+
+# پرسش عمومیِ «بهترین استاد / استادهای این ترم» بدون نام مشخص: انتخاب خودسرانه‌ی
+# یک استاد ممنوع است؛ باید روشن‌سازی امن یا اعلام نبودِ شواهد مقایسه‌ای شود.
+_GENERIC_PROFESSOR_RE = re.compile(
+    r"(?:بهترین|خوبترین|کدوم|کدام|چه)\s+(?:استاد|استادها|استادا|دکتر|اساتید)"
+    r"|(?:استادهای|استادای|استادها|استاد\s+های|اساتید|استاد)\s+(?:این\s+ترم\s+)?(?:کیا|کیان|کیه|کین|چی|چیا|لیست|فهرست)"
+    r"|(?:استاد|دکتر)\s+(?:خوب|خوبی|بهتر|مناسب|پیشنهادی)\s+(?:کیه|کی|چیه|سراغ|داری|پیشنهاد|معرفی|میشناسی|می‌شناسی)"
+    r"|(?:لیست|فهرست)\s+(?:استاد|استادها|اساتید)"
+    r"|\b(?:best|which|who)\b[\w\s]{0,40}\bprofessor\b"
+    r"|\bprofessor\b[\w\s]{0,40}\bbest\b"
+)
+
+
+def _unresolved_professor_token(store, query: str) -> str | None:
+    """نام شخصی پس از لقب که در آرشیو (شناسنامه یا ایندکس) ثبت نشده است.
+
+    اگر پرسش درباره‌ی درس باشد (واژه، نامِ درس است) یا پرسش عمومی باشد (واژه‌ی
+    عمومی پس از لقب)، None؛ وگرنه نامِ ناشناخته تا به‌جای تحلیل ضعیف،
+    روشن‌سازی/خودداری صادقانه شود.
+    """
+    match = _HONORIFIC_RE.search(normalize(query))
+    if not match:
+        return None
+    token = match.group(1)
+    if len(token) < 3 or token in _GENERIC_AFTER_HONORIFIC:
+        return None
+    if store.courses is not None:
+        for raw in store.courses.get("نام درس", []):
+            if token in normalize(str(raw)).split():
+                return None
+    return token
+
+
+def _clarification(store, query: str) -> str | None:
+    """پرسش مبهم (نام مشترک، ضمیر بی‌مرجع، استاد ناشناخته یا پرسش عمومیِ
+    «بهترین استاد») ⇒ سوال روشن‌سازی، نه حدس و نه انتخاب خودسرانه‌ی استاد."""
+    if _names_in_query(store, query):
+        return None
+    kws = store.keywords(query)
+    ambiguous, tokens = store.ambiguous_names(kws)
+    if ambiguous:
+        return fallback.ambiguous_name_answer(ambiguous, tokens)
+    if _ANAPHORA_RE.search(normalize(query)):
+        return (
+            "❓ درباره‌ی کدام استاد یا درس می‌پرسی؟\n"
+            "نام استاد (یا درس) را هم بنویس تا از تجربه‌های ثبت‌شده جواب بدهم؛ "
+            "بدون نام، ممکن است درباره‌ی شخص اشتباهی جواب بدهم."
+        )
+    # پرسش عمومیِ «بهترین استاد کیه؟ / استادهای این ترم کیا هستند؟» بدون نام
+    # مشخص و بدون لنگر درس: به‌جای انتخاب یک استادِ بی‌ربط، روشن‌سازی امن.
+    if _GENERIC_PROFESSOR_RE.search(normalize(query)) and not store.match_courses(kws):
+        return (
+            "❓ درباره‌ی کدام استاد یا درس می‌پرسی؟\n"
+            "بدون نام مشخص، شواهد مقایسه‌ای کافی نیست و نمی‌توانم استادی را «بهترین» معرفی کنم.\n"
+            "• برای مقایسه، نام دو یا چند استاد را بنویس (مثلاً «الف یا ب برای درس ایکس؟»).\n"
+            "• برای ارائه‌های این ترم، نام درس را بنویس تا استادان همان درس را از جدول رسمی بگویم."
+        )
+    unknown = _unresolved_professor_token(store, query)
+    if unknown:
+        return (
+            f"❓ استاد «{unknown}» در آرشیو این ترم ثبت نشده است.\n"
+            "نام کامل یا نام خانوادگی استاد را دقیق بنویس؛ اگر درباره‌ی استاد دیگری می‌پرسی، "
+            "نامش را بگو تا از تجربه‌های ثبت‌شده جواب بدهم."
+        )
+    return None
+
+
+def _aspect_evidence_exists(store, names: list[str], aspects: set[str]) -> bool:
+    """آیا برای جنبه‌ی پرسیده‌شده دست‌کم یک شاهد مرتبط وجود دارد؟
+
+    دو لایه بررسی می‌شود: ادعاهای مستندِ تازه‌ی همان جنبه، و نظرهای خامِ
+    منتسب به همین استاد که واژه‌ی همان جنبه را دارند. اگر هیچ‌کدام نبود،
+    پاسخ صادقانه‌ی «اطلاعات مطمئن ندارم» درست است، نه تحلیل شاهد بی‌ربط.
+    """
+    try:
+        from knowledge import rag
+    except ImportError:
+        return True  # بدون لایه‌ی ادعا، قضاوت جنبه‌ای ممکن نیست؛ مسیر قبلی ادامه می‌یابد
+
+    index = rag.load()
+    profiles = index.get("profiles", {}) if isinstance(index, dict) else {}
+    known = set(profiles.keys()) | set(names) | {p.name for p in store.professors}
+    allowed = set(names)
+    for name in names:
+        profile = profiles.get(name) or {}
+        for claim in profile.get("verified", []) + profile.get("conflicting", []):
+            if claim.get("aspect") not in aspects:
+                continue
+            text = str(claim.get("claim", ""))
+            if rag.is_stale(claim) or rag.is_questionish(text):
+                continue
+            if rag.mentions_other_professor(text, name, known, allowed):
+                continue
+            return True
+
+    for name in names:
+        professor = next((p for p in store.professors if p.name == name), None)
+        if professor is None:
+            continue
+        for comment in professor.comments:
+            if fallback._is_question(comment):
+                continue
+            if not rag.matches_aspects(comment, aspects):
+                continue
+            if rag.mentions_other_professor(comment, name, known, allowed):
+                continue
+            return True
+    return False
+
+
+def _abstention_text(names: list[str], aspects: set[str]) -> str:
+    """پیام خودداری صادقانه؛ فقط از وضعیت واقعی آرشیو مشتق می‌شود."""
+    try:
+        from knowledge.rag import ASPECT_LABEL
+    except ImportError:
+        ASPECT_LABEL = {}
+    label = " و ".join(ASPECT_LABEL.get(a, a) for a in sorted(aspects))
+    who = "، ".join(f"«{n}»" for n in names)
+    return (
+        f"{ABSTENTION_LINE}\n"
+        f"• درباره‌ی {label} {who} گزارش مستندی در آرشیو ثبت نشده است.\n"
+        "• اگر نام درس یا ترم را هم بگویی، دقیق‌تر جست‌وجو می‌کنم."
+    )
 
 
 def _professor_block(store, name: str) -> tuple[str, str]:
@@ -172,19 +421,31 @@ def _professor_block(store, name: str) -> tuple[str, str]:
     return "\n".join(digest), body
 
 
-def _evidence(store, name: str) -> list[str]:
+def _evidence(store, name: str, aspects: set[str] | None = None) -> list[str]:
     """مهم‌ترین جمله‌های یک استاد، پیش از ریختن متن خام جلوی مدل.
 
     مدل‌های کوچک در متن بلند گم می‌شوند؛ اگر شواهد پررنگ را جدا و اول بدهیم،
     کیفیت قضاوتشان بالا می‌رود و توکن کمتری هم مصرف می‌شود.
+    پرسش جنبه‌دار فقط شواهد همان جنبه را می‌گیرد؛ شاهد جنبه‌ی دیگر (مثلاً
+    حضور و غیاب برای پرسش امتحان) جایگزین نمی‌شود.
     """
     professor = next((p for p in store.professors if p.name == name), None)
     if professor is None:
         return []
+    matcher = None
+    if aspects:
+        try:
+            from knowledge.rag import matches_aspects
+
+            matcher = matches_aspects
+        except ImportError:
+            matcher = None
     keys = fallback._name_keys(store)
     scored: list[tuple[int, int, str]] = []
     for comment in professor.comments:
         if fallback._is_question(comment):
+            continue
+        if matcher is not None and not matcher(comment, aspects):
             continue
         # فقط بخشی از پیام که درباره‌ی همین استاد است حساب می‌شود
         owned = fallback._attributed(comment, keys, name).get(name, 0)
@@ -319,8 +580,24 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
     named = _names_in_query(store, query)
     total_budget = max(DEEP_CONTEXT_CHARS, 400)
     sections: list[tuple[int, int, str, str]] = []
-    meta: dict = {"professors": [], "courses": 0, "chars": 0}
+    meta: dict = {"professors": [], "courses": 0, "chars": 0, "aspects": []}
     comment_lists: list[tuple[str, list[str]]] = []
+
+    # جنبه‌های پرسش (نمره/حضور/امتحان/…) برای فیلتر شواهد و دروازه‌ی خودداری.
+    aspects: set[str] = set()
+    aspect_matcher = None
+    cross_guard = None
+    try:
+        from knowledge.rag import matches_aspects, mentions_other_professor, wanted_aspects
+
+        aspects = wanted_aspects(query)
+        aspect_matcher = matches_aspects
+        cross_guard = mentions_other_professor
+    except ImportError:
+        aspects = set()
+    meta["aspects"] = sorted(aspects)
+    known_names = {p.name for p in store.professors}
+    allowed_names = set(named)
 
     if named:
         digests = []
@@ -330,12 +607,24 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
                 digests.append(digest)
             professor = next((p for p in store.professors if p.name == name), None)
             if professor is not None:
-                comment_lists.append((name, _comment_candidates(professor)))
+                candidates = _comment_candidates(professor)
+                # پرسش جنبه‌دار: نظر خامِ جنبه‌ی دیگر هم نباید به مدل برسد
+                # (شاهد حضور و غیاب پاسخ پرسش امتحان/نمره/تدریس نیست)، و نظرِ
+                # مقایسه‌ای که نام استاد دیگری را می‌آورد در پرسش تک‌استادی حذف می‌شود.
+                if aspects and aspect_matcher is not None:
+                    candidates = [c for c in candidates if aspect_matcher(c, aspects)]
+                    if cross_guard is not None:
+                        candidates = [
+                            c
+                            for c in candidates
+                            if not cross_guard(c, name, known_names, allowed_names)
+                        ]
+                comment_lists.append((name, candidates))
         sections.append((0, 1, "خلاصه‌ی عددی (این اعداد قابل استناد هستند)", "\n".join(digests)))
 
         evidence_lines: list[str] = []
         for name in named:
-            items = _evidence(store, name)
+            items = _evidence(store, name, aspects)
             if items:
                 evidence_lines.append(f"### {name}\n" + "\n".join(items))
         if evidence_lines:
@@ -373,17 +662,29 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
             )
         )
 
+    # پرسش پیش‌نیاز: چارت درسی منبع رسمی است (به‌ویژه برای درسِ ارائه‌نشده این ترم).
+    if fallback.PREREQ_ASK_RE.search(normalize(query)):
+        snippet = store._curriculum_snippet(store.keywords(query))
+        if snippet:
+            sections.append((2, 7, "بخش مرتبط از چارت درسی (منبع رسمی پیش‌نیاز)", snippet))
+
     if not sections:
-        # پرسش عمومی: کلیدواژه‌ای نزدیک‌ترین‌ها را می‌آوریم تا مدل دست خالی نماند.
+        # فقط استادی که نامش صریحاً در پرسش آمده شاهد می‌شود. تطبیق متنیِ اتفاقی
+        # (مثلاً واژه‌ی «بهترین» در نظرهای یک استاد) شاهدِ پرسش نیست؛ پیش‌تر
+        # شناسنامه‌ی چنین استادِ بی‌ربطی به‌جای پاسخ پرسش به مدل داده می‌شد و
+        # ممکن بود به‌عنوان «بهترین استاد» معرفی شود. is_named=False یعنی تطبیق
+        # فقط متنی است، پس چنین شناسنامه‌ای اصلاً وارد زمینه نمی‌شود.
         kws = store.keywords(query)
-        for professor, _ in store.match_professors(kws)[:MAX_PROFESSORS]:
+        for professor, is_named in store.match_professors(kws)[:MAX_PROFESSORS]:
+            if not is_named:
+                continue
             digest, body = _professor_block(store, professor.name)
             if digest:
                 sections.append(
                     (
                         0,
                         1,
-                        f"نزدیک‌ترین شناسنامه: {professor.name}",
+                        f"شناسنامه‌ی استادِ نام‌برده در پرسش: {professor.name}",
                         digest + "\n" + body[:1500],
                     )
                 )
@@ -394,7 +695,7 @@ def build_deep_context(store, query: str) -> tuple[str, dict]:
             (
                 5,
                 0,
-                "خلاصه‌ی تقطیرشده و قابل استناد (از تحلیل آفلاین نظرات)",
+                "خلاصه‌ی تقطیرشده‌ی آرشیو (بی‌تاریخ؛ ممکن است قدیمی باشد)",
                 distilled_text,
             )
         )
@@ -485,9 +786,9 @@ def verify_analysis_text(text: str, context: str) -> tuple[bool, str]:
     """
     if not text.strip():
         return False, "خالی"
-    # اگر داده داریم ولی مدل می‌گوید چیزی نیست ⇒ متناقض
-    if "اطلاعات موجود نیست" in text and len(context) > 300:
-        return False, "مدل گفت اطلاعاتی نیست، در حالی که داده هست"
+    # خودداری صادقانه مجاز است: زمینه‌ی طولانی لزوماً شاهدِ جنبه‌ی پرسش نیست.
+    # (رفتار قبلی «اطلاعات موجود نیست» را رد می‌کرد و مدل را به جواب بی‌پشتوانه هل می‌داد.)
+    abstaining = any(marker in text for marker in ABSTENTION_MARKERS)
 
     ctx = _ascii(context)
     out = _ascii(text)
@@ -520,7 +821,7 @@ def verify_analysis_text(text: str, context: str) -> tuple[bool, str]:
     if fake_big:
         return False, f"عدد بزرگ ناموجود در داده: {', '.join(fake_big[:3])}"
 
-    if len(text.strip()) < 25:
+    if len(text.strip()) < 25 and not abstaining:
         return False, "خیلی کوتاه"
     return True, "ok"
 
@@ -579,14 +880,93 @@ def _generate(provider: str, messages: list[dict]) -> str:
     )
 
 
+def _early_result(
+    query: str, provider: str, started: float, text: str, kind: str, meta: dict
+) -> dict:
+    """پاسخ قطعی/روشن‌سازی/خودداری بدون فراخوانی مدل (model_called=False)."""
+    return {
+        "ok": True,
+        "text": text,
+        "reason": kind,
+        kind: True,
+        "model_called": False,
+        "model_failed": False,
+        "elapsed": round(time.time() - started, 1),
+        "meta": meta,
+        "raw": "",
+        "provider": provider,
+    }
+
+
+# پرسش مجاز بودن: سال ورودی + واژه‌ی اجازه/اخذ. حکم باید قطعی از جدول باشد، نه مدل.
+ELIGIBILITY_ASK_RE = re.compile(
+    r"مجاز|مجز|اجازه|اخذ|بردارم|بگیرم|میتونم|می تونم|می توانم|میشه|می شه|ثبت نام|انتخاب واحد"
+)
+
+
+def _eligibility_gate(store, query: str) -> tuple[str, str] | None:
+    """پرسش «مجاز بودن» با هویت درسِ حل‌نشده ⇒ حل در کل جدول رسمی، نه واگذاری به مدل.
+
+    اگر سازوکار رسمی (eligibility_info) خودش درس را شناخته، None تا مسیر موجود
+    (حکم قطعی در زمینه + نگهبان نقض) دست‌نخورده بماند. وگرنه نام کوتاه/مبهم را در
+    کل جدول حل می‌کنیم: یک تطبیق ⇒ پاسخ ساختاریافته؛ چند یا صفر ⇒ روشن‌سازی.
+    """
+    if store.eligibility_info(query):
+        return None
+    nq = normalize(query)
+    years = sorted(set(re.findall(r"\b(140[0-9])\b", nq)))
+    if not years or not ELIGIBILITY_ASK_RE.search(nq):
+        return None
+    candidates = store.resolve_course_candidates(query)
+    if len(candidates) == 1:
+        info = store.eligibility_info(f"آیا {candidates[0]} برای ورودی {years[0]} مجاز است؟")
+        if info:
+            return fallback.eligibility_answer(store, info), "structured"
+        return None
+    if len(candidates) > 1:
+        listed = "\n".join(f"• {c}" for c in candidates[:6])
+        return (
+            "❓ چند درس با این نام در جدول رسمی هست؛ کدام را می‌پرسی؟\n"
+            f"{listed}\nنام دقیق درس را بنویس تا حکم مجاز بودن را از جدول رسمی بگویم.",
+            "clarification",
+        )
+    return (
+        "❓ نام این درس را در جدول رسمی این ترم پیدا نکردم.\n"
+        "نام دقیق درس (با شماره‌اش) را بنویس تا حکم مجاز بودن را از جدول رسمی بگویم؛ "
+        "بدون نام دقیق، حکم قطعی نمی‌دهم.",
+        "clarification",
+    )
+
+
 def analyze(store, query: str, provider: str = "local") -> dict:
     """تحلیل کامل با مدل. خروجی همیشه یک dict است؛ خطا استثنا نمی‌دهد.
 
     provider: "local" = Ollama روی همان ماشین، "api" = سرویس سازگار با OpenAI.
+
+    دروازه‌های پیش از مدل (دقت بر سرعت مقدم است):
+    ۱) پرسش مبهم (نام مشترک/ضمیر بی‌مرجع/استاد ناشناخته) ⇒ سوال روشن‌سازی؛
+    ۲) پرسش مجاز بودن با هویت درسِ حل‌نشده ⇒ حل در جدول رسمی یا روشن‌سازی؛
+    ۳) حقیقت رسمی درس (پیش‌نیاز/واحد/تاریخ امتحان) ⇒ پاسخ ساختاریافته از جدول؛
+    ۴) پرسش جنبه‌دار بدون هیچ شاهد مرتبط ⇒ خودداری صادقانه.
     """
+    started = time.time()
+
+    clarify = _clarification(store, query)
+    if clarify:
+        return _early_result(query, provider, started, clarify, "clarification", {"professors": []})
+
+    eligibility = _eligibility_gate(store, query)
+    if eligibility:
+        text, kind = eligibility
+        return _early_result(query, provider, started, text, kind, {"professors": []})
+
+    facts = fallback.official_facts_answer(store, query)
+    if facts:
+        text, kind = facts
+        return _early_result(query, provider, started, text, kind, {"professors": []})
+
     context, meta = build_deep_context(store, query)
     meta["provider"] = provider
-    started = time.time()
 
     if not context.strip():
         return {
@@ -594,12 +974,21 @@ def analyze(store, query: str, provider: str = "local") -> dict:
             "text": "",
             "reason": "برای این پرسش داده‌ای پیدا نشد",
             "no_data": True,
+            "model_called": False,
             "model_failed": False,
             "elapsed": 0.0,
             "meta": meta,
             "raw": "",
             "provider": provider,
         }
+
+    aspects = set(meta.get("aspects") or [])
+    named = meta.get("professors") or []
+    if named and aspects and not _aspect_evidence_exists(store, named, aspects):
+        meta["abstained_reason"] = "no_relevant_evidence"
+        return _early_result(
+            query, provider, started, _abstention_text(named, aspects), "abstained", meta
+        )
 
     try:
         raw = _generate(provider, build_analysis_messages(query, context))
@@ -640,10 +1029,19 @@ def analyze(store, query: str, provider: str = "local") -> dict:
                 raw, text, ok, why, context = raw2, text2, ok2, why2, short
         except (llm.LLMError, api_llm.APIError):
             pass
+    # حکم قطعیِ ساختاریافته نباید توسط مدل نقض شود (حقیقت رسمی بر مدل مقدم است).
+    if ok:
+        info = store.eligibility_info(query)
+        if info:
+            opposite = "مجاز نیست" if info["allowed"] else "مجاز است"
+            if re.search(rf"(?<!غیر)\b{opposite}", text):
+                ok, why, text = False, "مدل حکم قطعی مجاز بودن را نقض کرد", ""
+
     result = {
         "ok": ok,
         "text": text if ok else "",
         "reason": why,
+        "model_called": True,
         "model_failed": False,
         "elapsed": round(time.time() - started, 1),
         "meta": meta,
