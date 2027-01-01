@@ -475,3 +475,15 @@ def test_course_specific_guarantee_is_not_repeated_or_detached_from_its_course(m
     result = drive_rag.analyze(document, "نمره رستگار تو درس آزمایشی چطوره؟")
     assert result["abstained"] and "۲۰ رو بهت میده" not in result["text"]
     assert not drive_rag._guarantees_grade(result["text"])
+
+
+def test_plural_grades_and_followup_references_use_grading_evidence(document, monkeypatch) -> None:
+    assert drive_rag._requested_aspects("نمرات رستگار چطوره؟") == {"grade"}
+    assert drive_rag.has_followup_reference("نمراتش چطوره؟")
+    assert drive_rag._guarantees_grade("نمراتش تضمین شده است.")
+    assert not drive_rag.numbers_are_supported("نمراتش ۲۰ است.", "ظرفیت ۲۰ نفر است.")
+    monkeypatch.setattr(llm, "generate", lambda *_a, **_k: "نمراتش تضمین شده است.")
+    result = drive_rag.analyze(document, "نمرات رستگار چطوره؟")
+    assert result["structured"] and "سخت‌گیرانه" in result["text"]
+    assert "تضمین شده است" not in result["text"]
+    assert "تدریسش دقیق" not in result["text"]

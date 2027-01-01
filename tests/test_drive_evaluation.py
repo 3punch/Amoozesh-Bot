@@ -149,3 +149,13 @@ def test_github_report_groups_all_current_and_baseline_cases_without_truncating_
         decoded = payload.replace("%0D", "\r").replace("%0A", "\n").replace("%25", "%")
         seen.update(row["id"] for row in json.loads(decoded))
     assert seen == {row["id"] for group in rows.values() for row in group}
+
+
+def test_grade_evaluation_recognizes_plural_but_requires_an_uncertainty_statement() -> None:
+    case = next(item for item in eval_drive.CASES if item["id"] == "source_grade_guarantee")
+    result = {"ok": True, "text": "نمرات بالایی گزارش شده و یادگیری در کلاس کم است."}
+    checks = eval_drive.evaluate_checks(case, result, ["raw"], attempted=True)
+    assert checks["grade_mentioned"] and not checks["uncertainty_mentioned"]
+    result["text"] += " نمرات تضمین نیست."
+    checks = eval_drive.evaluate_checks(case, result, ["raw"], attempted=True)
+    assert checks["grade_mentioned"] and checks["uncertainty_mentioned"]

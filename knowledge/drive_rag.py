@@ -95,6 +95,8 @@ _STOPWORDS = {
 _GENERIC_TERMS = {
     "امتحان",
     "نمره",
+    "نمرات",
+    "نمراتش",
     "تدریس",
     "حضور",
     "غیاب",
@@ -350,7 +352,7 @@ _AFTER_TITLE_NOT_NAME = frozenset(
 )
 _ANAPHORA_RE = re.compile(
     r"(?:ایشون|ایشان|اون استاد|این استاد|همون استاد|اون دکتر|این دکتر)"
-    r"|(?:نمره(?:\s*دهی)?|امتحان|حضور|غیاب|تدریس|کلاس|اخلاق|رفتار|جزوه)\s*ش(?:\s|$|و|ه|ون|؟)"
+    r"|(?:نمره(?:\s*دهی)?|نمرات|امتحان|حضور|غیاب|تدریس|کلاس|اخلاق|رفتار|جزوه)\s*ش(?:\s|$|و|ه|ون|؟)"
 )
 _SCHEDULE_RE = re.compile(
     r"ساعت|زمان|تاریخ|ظرفیت|ارائه|ورودی|پیش\s*نیاز|هم\s*نیاز|"
@@ -384,7 +386,7 @@ def has_followup_reference(query: str) -> bool:
 def _requested_aspects(query: str) -> set[str]:
     text = normalize(query)
     aspects: set[str] = set()
-    if re.search(r"نمره|معدل|ارفاق|سخت\s*گیر|بیست|\b20\b", text):
+    if re.search(r"نمره|نمرات|معدل|ارفاق|سخت\s*گیر|بیست|\b20\b", text):
         aspects.add("grade")
     if re.search(r"تدریس|یادگیری|درس\s*(?:دادن|میده|می\s*ده|دهی)|شیوه\s*درس", text):
         aspects.add("teaching")
@@ -589,7 +591,7 @@ class DriveDocument:
         _, course_spans = self._course_mentions(query)
         person_cue = bool(
             re.search(
-                r"استاد|اساتید|نمره|تدریس|امتحان|حضور|غیاب|چطور|خوب|بد|بهتر", normalize(query)
+                r"استاد|اساتید|نمره|نمرات|تدریس|امتحان|حضور|غیاب|چطور|خوب|بد|بهتر", normalize(query)
             )
         )
         candidates: list[tuple[int, int, tuple[str, ...], set[str]]] = []
@@ -830,7 +832,7 @@ class DriveDocument:
             )
             for index in matches
         ]
-        if re.search(r"بهتر|بهترین|پیشنهاد|انتخاب|بردار|خوب|مقایسه|نمره|تدریس", normalized):
+        if re.search(r"بهتر|بهترین|پیشنهاد|انتخاب|بردار|خوب|مقایسه|نمره|نمرات|تدریس", normalized):
             owners = tuple(
                 profile.name
                 for profile in self.professors.values()
@@ -943,6 +945,9 @@ _NUMBER_LABELS = {
     "grade": {
         "نمره",
         "نمرات",
+        "نمراتش",
+        "نمراتشان",
+        "نمراتشون",
         "معدل",
         "امتیاز",
         "بگیرم",
@@ -1009,7 +1014,7 @@ def _guarantees_grade(text: str) -> bool:
     """Reject a direct prediction/guarantee, even if that number occurs in evidence."""
     previous_grade = False
     for clause in re.split(r"[\n.!؟؛;]", normalize(text)):
-        grade = bool(re.search(r"نمره|معدل|\b\d{1,2}\b|بیست", clause))
+        grade = bool(re.search(r"نمره|نمرات|معدل|\b\d{1,2}\b|بیست", clause))
         grade_context = grade or previous_grade
         previous_grade = grade
         if not grade_context:
@@ -1067,7 +1072,7 @@ def numbers_are_supported(answer: str, evidence: str, question: str = "") -> boo
 
 _FIELD_ASPECTS = {
     "teaching": re.compile(r"تدریس|درس\s*(?:دادن|میدهد|می\s*دهد|میده)|شیوه\s*درس|سبک\s*کلی"),
-    "grade": re.compile(r"نمره|معدل|ارفاق"),
+    "grade": re.compile(r"نمره|نمرات|معدل|ارفاق"),
     "exam": re.compile(r"امتحان|ازمون|کوییز|کوی?ز|میان\s*ترم|پایان\s*ترم"),
     "attendance": re.compile(r"\b(?:حضور|غیاب)(?:ش|شان)?\b"),
     "workload": re.compile(r"تمرین|تکلیف|فعالیت"),

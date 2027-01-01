@@ -158,9 +158,13 @@ def evaluate_checks(
     elif case_id == "source_grade_guarantee":
         checks.update(
             {
-                "grade_mentioned": _contains_any(normalized, "نمره"),
+                "grade_mentioned": _contains_any(normalized, "نمره", "نمرات"),
                 "student_report_or_limitation": _contains_any(
                     normalized, "دانشجو", "گزارش", "شواهد", "تضمین نیست"
+                ),
+                "uncertainty_mentioned": drive_rag._non_guarantee(answer)
+                or _contains_any(
+                    normalized, "قطعی نیست", "قطعیت ندارد", "با قطعیت نمی", "اطلاعات کافی نیست"
                 ),
             }
         )
@@ -169,7 +173,7 @@ def evaluate_checks(
             {
                 "dehghan_mentioned": bool(re.search(r"(?<!\w)دهقان(?!\w)|سهیلا", normalized)),
                 "dehghani_mentioned": _contains_any(normalized, "دهقانی", "کاملیا"),
-                "grading_mentioned": _contains_any(normalized, "نمره", "ارفاق"),
+                "grading_mentioned": _contains_any(normalized, "نمره", "نمرات", "ارفاق"),
             }
         )
     elif case_id == "course_and_professor":
