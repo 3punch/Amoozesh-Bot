@@ -1,72 +1,69 @@
-name: Run Telegram Bot 24/7
+name: Telegram bot (best-effort continuous)
 
-# ربات روی runner مهمان GitHub (ubuntu-latest) اجرا می‌شود تا همیشه در دسترس باشد.
-#
-# پاسخ‌دهی فقط با مدل محلی است: Ollama روی همان runner مدل gemma3:4b را اجرا
-# می‌کند (سبک، فارسی‌فهم و در حد ۴ هسته/۱۶GiB). وزن مدل در GitHub Actions cache
-# می‌ماند و اسکریپت scripts/ensure_ollama_model.sh آن را یک‌بار دانلود، سپس در
-# حافظه گرم می‌کند تا اولین پرسش کاربر معطل بارگذاری وزن‌ها نماند. پاسخ
-# داده‌محور (quick answer) دیگر به کاربر نمی‌رسد؛ اگر مدل آماده نشود، ربات
-# صادقانه می‌گوید «مدل در دسترس نیست» و کاربر فهرست داده نمی‌گیرد.
-#
-# زنجیره‌ی تلاش نامحدود (همان الگوی AmoozeshBotX):
-#  ۱) cron هر ۱۵ دقیقه فقط «safety net» است؛ در انتهای هر job موفق، مرحله‌ی
-#    «Queue next bot run» بلافاصله run بعدی را در همان گروه concurrency صف می‌گذارد،
-#    بدون این‌که منتظر زمان‌بندی ۶ ساعته‌ی گیت‌هاب بمانیم.
-#  ۲) push از تریگرها حذف شد: هر کامیت نباید نمونه‌ی در حال اجرا را بکشد؛
-#    CHECK_UPDATES=1 کافی است تا نمونه‌ی فعلی تمیز خارج و run بعدی با کد تازه بالا آید.
-#  ۳) مهلت supervisor از ابتدای job (JOB_STARTED_AT) حساب می‌شود، نه از شروع step؛
-#    بنابراین حتی اگر setup/cache طول بکشد، هر job پیش از سقف ۳۵۵ دقیقه تمیز تمام می‌شود.
+# GitHub-hosted jobs cannot run for more than six hours. One job aims for up to
+# 325 minutes of polling, reserves shutdown time, then dispatches the next.
+# The cron is a recovery mechanism if dispatch/setup fails. A single global
+# concurrency group prevents two runners from polling the same Telegram bot.
+# Because the next runner is prepared only after the previous one exits, and
+# cron/runner availability are not guaranteed, this is NOT zero-downtime hosting.
 
 on:
   schedule:
     - cron: '*/15 * * * *'
   workflow_dispatch:
 
-# فقط یک نمونه هم‌زمان؛ نمونه‌ی بعدی در صف می‌ماند (بدون قطع‌شدن نمونه‌ی فعال).
-# نام گروه با نسخه‌ی قبلی ('telegram-bot') عمداً متفاوت است: اجراهایی که در صف
-# runner شخصیِ خاموش مانده‌اند گروه قدیمی را گرفته‌اند و نمونه‌ی تازه را بلوکه می‌کنند.
 concurrency:
   group: telegram-bot-main
   cancel-in-progress: false
 
 permissions:
-  contents: write      # برای ذخیره‌ی سهمیه‌ی روزانه روی شاخه‌ی bot-state
-  issues: write        # برای خبر دادن شکست تست‌ها (وقتی ربات بالا نمی‌آید)
-  actions: write       # برای صف‌گذاری اجرای بعدی در انتهای job
+  contents: read
+  actions: write # Dispatch the next run; cron remains the fallback.
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 355          # سقف Actions برای هر job = ۳۶۰ دقیقه؛ ۵ دقیقه حاشیه
+    timeout-minutes: 355
     env:
-      # تنها منبع پاسخ: مدل محلی. هر پیام با این مدل + ادعاهای مستند تحلیل می‌شود.
       MODEL_NAME: gemma3:4b
-      UNCENSORED_LOCAL_ONLY: "1"
-      # --- سهمیه‌ی روزانه‌ی هر کاربر (روی شاخه‌ی bot-state)
-      QUOTA_PERSIST: "1"
-      QUOTA_STATE_BRANCH: bot-state
-      THINK: "0"
       OLLAMA_HOST: http://127.0.0.1:11434
       OLLAMA_KEEP_ALIVE: 6h
       OLLAMA_NUM_PARALLEL: "1"
       NUM_CTX: "8192"
-      MAX_TOKENS: "512"
-      MAX_CONTEXT_CHARS: "4000"
-      DEEP_CONTEXT_CHARS: "7000"  # با خلاصه‌ی تقطیرشده، متن خام کمتری لازم است
-      DEEP_MAX_TOKENS: "500"
-      DEEP_NUM_CTX: "8192"
-      DEEP_TIMEOUT: "900"
-      BOT_RUN_MINUTES: "325"      # هر نمونه ~۵ ساعت و ۲۵ دقیقه polling می‌کند
-      BOT_JOB_MINUTES: "345"      # از ابتدای job؛ ۱۰ دقیقه حاشیه تا سقف ۳۵۵
-      # روی runner با حافظه‌ی کمتر از ۳۰GiB عمداً false؛ از مدل رسمی استفاده کن.
-      SKIP_HARDWARE_CHECK: "0"
+      THINK: "0"
+      UNCENSORED_LOCAL_ONLY: "1"
+      ENABLE_CLOUD_API: "0"
+      QUOTA_PERSIST: "0"
+      KNOWLEDGE_SOURCE: drive
+      DRIVE_KNOWLEDGE_PATH: .state/drive_knowledge.txt
+      DRIVE_CONTEXT_CHARS: "5500"
+      DRIVE_MAX_TOKENS: "500"
+      DRIVE_LLM_TIMEOUT: "600"
+      BOT_RUN_MINUTES: "325"
+      BOT_JOB_MINUTES: "345"
+      SHUTDOWN_GRACE_SECONDS: "600"
+      DROP_PENDING_UPDATES: "0"
+      # Telegram itself retains pending updates for at most 24 hours.
+      REPLACEMENT_AFTER_SECONDS: "86400"
 
     steps:
       - name: Record job start time
         run: echo "JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Checkout Repository
+      - name: Check required Secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GOOGLE_DRIVE_FILE_ID: ${{ secrets.GOOGLE_DRIVE_FILE_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          for name in TELEGRAM_BOT_TOKEN GOOGLE_DRIVE_FILE_ID GOOGLE_SERVICE_ACCOUNT_JSON; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Secret $name تنظیم نشده است."
+              exit 1
+            fi
+          done
+
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -75,116 +72,54 @@ jobs:
           python-version: '3.11'
           cache: pip
 
-      - name: Install Python Dependencies
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Cache local AI model
+      # Download on every rotation. The private file is ignored by Git and is
+      # never uploaded as an artifact/cache or printed to the Actions log.
+      - name: Fetch private knowledge from Google Drive
+        env:
+          GOOGLE_DRIVE_FILE_ID: ${{ secrets.GOOGLE_DRIVE_FILE_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: python scripts/sync_drive_knowledge.py
+
+      - name: Validate knowledge index
+        run: |
+          python - <<'PY'
+          import os
+          from knowledge.drive_rag import DriveDocument
+          document = DriveDocument.from_path(os.environ["DRIVE_KNOWLEDGE_PATH"])
+          print("Searchable passages:", len(document.chunks))
+          PY
+
+      - name: Cache Ollama model weights
         uses: actions/cache@v4
         continue-on-error: true
         with:
           path: ~/.ollama/models
-          # کلید به مدل گره خورده تا تغییر مدل، کش بی‌ربط را تحویل ندهد.
           key: ollama-gemma3-4b-${{ runner.os }}-v1
           restore-keys: ollama-gemma3-4b-${{ runner.os }}-
 
-      # تست‌ها مسیر اجرا را نمی‌بندند: پاسخ‌دهی به مدل محلی وابسته است، نه به تست‌ها.
-      # شکست تست در Issue ثبت و با سبز شدن دوباره بسته می‌شود — سکوت هرگز رخ نمی‌دهد.
-      - name: Run tests (non-blocking — bot always starts)
-        id: tests
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e
-          python tests/test_offline.py 2>&1 | tee /tmp/tests.txt
-          code=${PIPESTATUS[0]}
-          if [ "$code" -ne 0 ]; then
-            {
-              echo "تست‌های آفلاین شکست خوردند، ولی ربات بالا آمد و با مدل محلی پاسخ می‌دهد."
-              echo
-              echo "- کامیت: \`${GITHUB_SHA:0:7}\`"
-              echo "- اجرا: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-              echo
-              echo '```'
-              # نام تست‌های شکست‌خورده اول بیاید؛ tail تنها، آن‌ها را بیرون می‌انداخت
-              # و Issue بدون دلیل مشخص می‌ماند.
-              grep -n "❌" /tmp/tests.txt | head -20 || true
-              echo
-              tail -25 /tmp/tests.txt
-              echo '```'
-            } > /tmp/body.md
-            num=$(gh issue list --state open --limit 50 --json number,title \
-                    --jq '.[] | select(.title | startswith("❌ تست آفلاین")) | .number' \
-                  | head -1)
-            if [ -n "$num" ]; then
-              gh issue comment "$num" --body-file /tmp/body.md || true
-            else
-              gh issue create --title "❌ تست آفلاین شکست خورد — ربات با مدل محلی بالا است" \
-                --body-file /tmp/body.md || true
-            fi
-          fi
-          echo "offline_code=$code" >> "$GITHUB_OUTPUT"
-          exit "$code"
-
-      - name: Close stale failure issue
-        if: steps.tests.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          num=$(gh issue list --state open --limit 50 --json number,title \
-                  --jq '.[] | select(.title | startswith("❌ تست آفلاین")) | .number' \
-                | head -1)
-          if [ -n "$num" ]; then
-            gh issue comment "$num" --body "✅ تست‌ها دوباره سبز شدند؛ ربات در حال اجراست (کامیت \`${GITHUB_SHA:0:7}\`)."
-            gh issue close "$num"
-          fi
-
-      # Ollama را بالا می‌آورد، gemma3:4b را (اگر لازم باشد) دانلود می‌کند و
-      # مدل را با keep_alive در حافظه گرم می‌کند. این مرحله دیگر اختیاری نیست:
-      # بدون مدل، پاسخ‌دهی معنا ندارد و شکست باید در Actions دیده شود.
-      - name: Prepare local AI model (gemma3:4b)
+      - name: Prepare and warm local model
         timeout-minutes: 20
         env:
-          MODEL_NAME: gemma3:4b
-          OLLAMA_KEEP_ALIVE: 6h
           MIN_MEMORY_GIB: "6"
           MIN_DISK_GIB: "8"
         run: bash scripts/ensure_ollama_model.sh
 
-      - name: Check token secret
+      - name: Run Telegram bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-        run: |
-          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ]; then
-            echo "::error::Secret با نام TELEGRAM_BOT_TOKEN تنظیم نشده است."
-            exit 1
-          fi
-
-      - name: Health check and heartbeat
-        continue-on-error: true
-        env:
-          BOT_TOKEN_ENV: TELEGRAM_BOT_TOKEN
-        run: python scripts/health_probe.py --soft
-
-      - name: Run Telegram Bot
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          # برای خواندن/نوشتن سهمیه در شاخه‌ی bot-state
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
           CHECK_UPDATES: "1"
         run: bash scripts/run_bot.sh
 
-      - name: Queue next bot run
-        # زنجیره‌ی بی‌وقفه: قبل از پایان job، اجرای بعدی در همان گروه concurrency
-        # صف می‌شود و بلافاصله بعد از تمام شدن این یکی شروع می‌شود؛ به cron وابسته نیست.
+      - name: Queue next run
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run bot.yml --ref main
-
-      - name: Show Ollama log
-        if: always()
-        run: tail -50 /tmp/amoozesh-ollama.log 2>/dev/null || true
+        run: |
+          if ! gh workflow run bot.yml --ref "$GITHUB_REF_NAME"; then
+            echo "::warning::صف‌گذاری ناموفق بود؛ cron بعدی دوباره تلاش می‌کند."
+          fi

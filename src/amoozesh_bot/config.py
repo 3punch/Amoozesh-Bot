@@ -10,7 +10,7 @@ from typing_extensions import Self
 
 # همان مدل پیش‌فرضِ llm.py و .env.example؛ یک مقدار واحد تا سه جای مختلف
 # پیش‌فرض متناقض نداشته باشند.
-DEFAULT_MODEL_NAME = "hf.co/igorls/gemma-4-12B-it-heretic-GGUF:Q4_K_M"
+DEFAULT_MODEL_NAME = "gemma3:4b"
 
 
 class TelegramSettings(BaseModel):

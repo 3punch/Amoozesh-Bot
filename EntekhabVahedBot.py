@@ -31,6 +31,7 @@ import llm
 import memes
 import quota
 import reactions
+from knowledge import drive_rag
 from prompts import (
     FALLBACK_MESSAGE,
     GREETING,
@@ -71,8 +72,7 @@ REPLACEMENT_TEXT = os.getenv(
     "لطفاً پرسش را یک بار دیگر بفرست تا همان موقع جواب بدهم.",
 )
 REPLACEMENT_AFTER_SECONDS = int(os.getenv("REPLACEMENT_AFTER_SECONDS", "600") or 600)
-PENDING_BASELINE: int | None = None  # آخرین update_id دیده‌شده پیش از شروع polling
-BASELINE_PENDING_THRESHOLD = int(os.getenv("BASELINE_PENDING_THRESHOLD", "20") or 20)
+PENDING_BASELINE: int | None = None  # اختیاری؛ هرگز صف تلگرام را برای یافتنش خالی نمی‌کنیم
 
 API_BUTTON = "⚡ تحلیل با API"
 PENDING_TTL = 30 * 60  # دکمه‌ی هر پاسخ نیم ساعت معتبر است
@@ -115,9 +115,13 @@ logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=lo
 logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("amoozeshbot")
 
-STORE = DataStore(".")
-for _line in STORE.log:
-    log.info(_line)
+KNOWLEDGE_SOURCE = os.getenv("KNOWLEDGE_SOURCE", "legacy").strip().lower()
+DRIVE_DOCUMENT: drive_rag.DriveDocument | None = None
+# در حالت Drive هیچ دادهٔ قدیمیِ مخزن وارد مسیر پاسخ و واکنش نمی‌شود.
+STORE = None if KNOWLEDGE_SOURCE == "drive" else DataStore(".")
+if STORE is not None:
+    for _line in STORE.log:
+        log.info(_line)
 
 # سهمیه‌ی روزانه: ۳ تحلیل محلی و ۱ تحلیل API برای هر کاربر
 QUOTA = quota.create_store()
@@ -256,10 +260,9 @@ async def _send_meme(message, query: str, emoji: str | None) -> None:
 def is_replacement_update(update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """پیامی که در زمان خاموشی مانده و حالا تازه تحویل شده؟
 
-    Baseline هنگام شروع مشخص می‌شود: هر آپدیتی با شناسه‌ی کمتر از آن، پیش از
-    بالا آمدن این نمونه در صف تلگرام منتظر بوده است. اگر پیام بیش از
-    REPLACEMENT_AFTER_SECONDS عمر داشته باشد، کاربر دیگر آن را دور پاسخ تازه
-    نمی‌بیند؛ به‌جایش متن جایگزین می‌گیرد و خودش دوباره می‌فرستد.
+    اگر خط مبنای اختیاری وجود نداشته باشد فقط عمر پیام بررسی می‌شود.
+    این بررسی هیچ آپدیتی را از صف تلگرام حذف نمی‌کند. آستانه در اجرای Actions
+    تا سقف نگهداری پیام تلگرام افزایش داده می‌شود تا سؤال‌ها پاسخ بگیرند.
     """
     update_id = getattr(update, "update_id", None)
     if update_id is None:
@@ -325,12 +328,21 @@ def is_addressed_to_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> b
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message and await _maybe_replacement(update, context):
         return
-    await _reply_safely(update.message, GREETING)
+    if KNOWLEDGE_SOURCE == "drive":
+        greeting = (
+            "سلام! 👋 من دستیار انتخاب واحد هستم. دربارهٔ درس‌ها، برنامه، "
+            "پیش‌نیازها و تجربه‌های ثبت‌شده از استادها سؤال بپرس.\n\n"
+            "پاسخ‌ها با مدل محلی و بر اساس دانش‌نامه تهیه می‌شوند و ممکن است "
+            "ناقص یا قدیمی باشند؛ برای تصمیم نهایی اطلاعیهٔ رسمی آموزش را بررسی کن."
+        )
+    else:
+        greeting = GREETING
+    await _reply_safely(update.message, greeting)
 
 
 def can_offer_api() -> bool:
-    """دکمه‌ی API فقط وقتی کلید تنظیم شده باشد."""
-    return api_llm.enabled()
+    """در حالت دانش‌نامهٔ خصوصی هرگز داده را به API ابری نفرست."""
+    return KNOWLEDGE_SOURCE != "drive" and api_llm.enabled()
 
 
 def quota_line(user_id) -> str:
@@ -380,6 +392,8 @@ def compose_answer(result: dict) -> str:
         return f"🤖 تحلیل مدل محلی ({model})\n\n{text}"
 
     if result.get("no_data"):
+        if KNOWLEDGE_SOURCE == "drive":
+            return "🔍 برای این پرسش شاهدی در دانش‌نامه پیدا نکردم؛ نام دقیق درس یا استاد را بنویس."
         return NO_DATA_MESSAGE
     if result.get("model_failed"):
         return MODEL_UNAVAILABLE_MESSAGE
@@ -444,6 +458,10 @@ def _analyze_serialized(store, query: str, provider: str) -> dict:
         ACTIVE_ANALYSES += 1
     try:
         with DEEP_RUN_LOCK:
+            if KNOWLEDGE_SOURCE == "drive":
+                if provider != "local":
+                    return {"ok": False, "model_failed": True, "reason": "API ابری غیرفعال است"}
+                return drive_rag.analyze(DRIVE_DOCUMENT, query)
             return deep.analyze(store, query, provider=provider)
     finally:
         with ACTIVE_ANALYSES_LOCK:
@@ -481,7 +499,7 @@ async def _replace_or_send(message, placeholder, text: str, reply_markup=None) -
 PROGRESS_TEXT = {
     "local": (
         "🧠 در حال تحلیل با مدل محلی «{model}»…\n"
-        "روی پردازنده ممکن است تا یک دقیقه طول بکشد؛ لازم نیست کاری کنی."
+        "روی پردازنده ممکن است چند دقیقه طول بکشد؛ لازم نیست کاری کنی."
     ),
     "api": ("⚡ در حال تحلیل با API «{model}»…\nمعمولاً کمتر از ۳۰ ثانیه طول می‌کشد."),
 }
@@ -556,6 +574,13 @@ async def api_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if callback is None:
         return
     await callback.answer()
+    # دکمه‌های قدیمی یا ساختگی نباید در حالت Drive به مسیر تحلیل ابری برسند.
+    if not can_offer_api():
+        await _edit_or_split(
+            callback,
+            "⚠️ تحلیل ابری غیرفعال است؛ پرسش را بدون دستور بفرست تا مدل محلی پاسخ دهد.",
+        )
+        return
 
     user_id = getattr(getattr(callback, "from_user", None), "id", None)
     token = (callback.data or "").split(":", 1)[-1]
@@ -614,10 +639,13 @@ async def _analysis_command_inner(
         return
 
     if not can_offer_api():
+        if KNOWLEDGE_SOURCE == "drive":
+            message = "⚠️ برای حفظ حریم خصوصی دانش‌نامه، تحلیل ابری غیرفعال است.\n"
+        else:
+            message = "⚠️ حالت API تنظیم نشده است (کلید API در Secrets نیست).\n"
         await _reply_safely(
             update.message,
-            "⚠️ حالت API تنظیم نشده است (کلید API در Secrets نیست).\n"
-            "همین پرسش را بدون دستور بفرست تا با مدل محلی جواب بگیری.",
+            message + "همین پرسش را بدون دستور بفرست تا با مدل محلی جواب بگیری.",
         )
         return
 
@@ -713,7 +741,9 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
     if not user_text:
         return
 
-    question = _resolve_question(user_text, context)
+    # حافظه و تطبیق نامِ مسیر قدیمی از فایل‌های مخزن استفاده می‌کند و نباید
+    # در حالت دانش‌نامهٔ Drive روی پاسخ اثر بگذارد.
+    question = user_text if KNOWLEDGE_SOURCE == "drive" else _resolve_question(user_text, context)
 
     placeholder = await _try_reply(update.message, "در حال بررسی…")
     try:
@@ -721,20 +751,22 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
     except TelegramError as exc:
         log.debug("ارسال اکشن typing ناموفق: %s", exc)
 
-    # پاسخ داده‌محور فقط داخلی است: واکنش و میم را انتخاب می‌کند و هرگز به
-    # کاربر فرستاده نمی‌شود. کاربر تنها تحلیل مدل را می‌بیند.
-    facts = fallback.answer(STORE, user_text)
+    # واکنش و میمِ نسخهٔ قدیمی بر داده‌های دیگر متکی‌اند؛ در حالت Drive خاموش‌اند.
+    facts = None
     reaction_emoji = None
-    if facts:
-        reaction_emoji = reactions.reaction_for_query(STORE, user_text, facts)
-        await _react_to_message(update.message, context.bot, reaction_emoji)
+    if KNOWLEDGE_SOURCE != "drive":
+        facts = fallback.answer(STORE, user_text)
+        if facts:
+            reaction_emoji = reactions.reaction_for_query(STORE, user_text, facts)
+            await _react_to_message(update.message, context.bot, reaction_emoji)
 
     result = await _analyze_local(STORE, question)
     meta = result.get("meta") or {}
     claims = meta.get("claim_rag") or {}
+    # متن سؤال دانشجو (و محتوای فایل خصوصی) در لاگ Actions ذخیره نمی‌شود.
     log.info(
-        "سوال: %s | ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر | ادعا %s تعارض %s منابع %s",
-        user_text[:60],
+        "پاسخ | منبع=%s | ok=%s | دلیل=%s | %s ثانیه | زمینه %s کاراکتر | ادعا %s تعارض %s منابع %s",
+        KNOWLEDGE_SOURCE,
         result.get("ok"),
         result.get("reason"),
         result.get("elapsed", 0),
@@ -756,10 +788,18 @@ async def _handle_message_inner(update: Update, context: ContextTypes.DEFAULT_TY
 async def auto_stop(app, minutes: float) -> None:
     """بعد از مدت مشخص، polling را تمیز می‌بندد (برای چرخش بین runهای Actions).
 
-    اگر تحلیلی در جریان باشد، تا پایانش (با سقف مهلت) صبر می‌کند؛ خاموشی
-    وسط تحلیل یعنی پاسخ کاربر گم می‌شود ولی سهمیه‌اش کم شده است.
+    پیش از دستور توقف، به تحلیل جاری تا سقف مهلت فرصت می‌دهد. خود کتابخانه
+    ممکن است برای صف داخلی بیشتر صبر کند؛ supervisor عمر فرایند را محدود می‌کند.
     """
     await asyncio.sleep(minutes * 60)
+    # در فرصت خاموشی دیگر پیام تازه‌ای از تلگرام نگیریم؛ پیام‌های جدید برای
+    # نمونهٔ بعدی در صف می‌مانند و تحلیل‌های موجود فرصت پایان دارند.
+    updater = getattr(app, "updater", None)
+    if updater is not None and getattr(updater, "running", False):
+        try:
+            await updater.stop()
+        except Exception:
+            log.exception("متوقف‌کردن polling پیش از خاموشی ناموفق بود.")
     deadline = time.monotonic() + SHUTDOWN_GRACE_SECONDS
     while ACTIVE_ANALYSES > 0 and time.monotonic() < deadline:
         log.info("خاموشی به تعویق افتاد: %s تحلیل در جریان است.", ACTIVE_ANALYSES)
@@ -779,18 +819,10 @@ async def auto_stop(app, minutes: float) -> None:
 
 async def on_startup(app) -> None:
     global PENDING_BASELINE
-    # خط مبنای صف تلگرام پیش از polling: آپدیت‌های با شناسه‌ی پایین‌تر از این،
-    # در زمان خاموشی مانده‌اند. اگر خواندن خطا داد، baseline خالی می‌ماند و همه
-    # پیام‌ها عادی پردازش می‌شوند (حالت امن‌تر: پاسخ بده تا سکوت).
-    try:
-        latest = await app.bot.get_updates(offset=-1, limit=1, timeout=0)
-        if latest:
-            PENDING_BASELINE = latest[-1].update_id + 1
-            if len(latest) >= BASELINE_PENDING_THRESHOLD:
-                log.info("در صف تلگرام %s پیام منتظر هست.", len(latest))
-            log.info("خط مبنای صف پیام‌ها ثبت شد (update_id=%s).", PENDING_BASELINE)
-    except Exception as exc:
-        log.warning("ثبت خط مبنای صف پیام‌ها ناموفق بود؛ همه پیام‌ها عادی پردازش می‌شوند: %s", exc)
+    # getUpdates(offset=-1) همهٔ آپدیت‌های قدیمی‌تر را از صف تلگرام حذف می‌کند.
+    # در زمان تعویض runner هیچ getUpdates آزمایشی نفرست؛ polling معمولی پیام‌ها
+    # را با drop_pending_updates=False دریافت می‌کند.
+    PENDING_BASELINE = None
     if RUN_DURATION_MINUTES > 0:
         app.create_task(auto_stop(app, RUN_DURATION_MINUTES))
         log.info(
@@ -886,6 +918,17 @@ def _run_polling_with_retries(app_or_factory, attempts: int = 0) -> None:
                 loop.close()
 
 
+def initialize_knowledge() -> None:
+    """بارگذاری اجباری دانش‌نامه؛ در خطا به دادهٔ قدیمی سوییچ نمی‌کند."""
+    global DRIVE_DOCUMENT
+    if KNOWLEDGE_SOURCE not in {"legacy", "drive"}:
+        raise ValueError("KNOWLEDGE_SOURCE باید legacy یا drive باشد")
+    if KNOWLEDGE_SOURCE == "drive":
+        path = os.getenv("DRIVE_KNOWLEDGE_PATH", drive_rag.DEFAULT_PATH)
+        DRIVE_DOCUMENT = drive_rag.DriveDocument.from_path(path)
+        log.info("دانش‌نامهٔ Drive آماده شد (%s بخش قابل جست‌وجو).", len(DRIVE_DOCUMENT.chunks))
+
+
 def main() -> None:
     if not TELEGRAM_BOT_TOKEN:
         log.error("متغیر محیطی TELEGRAM_BOT_TOKEN تنظیم نشده است.")
@@ -895,6 +938,11 @@ def main() -> None:
 
     try:
         with resilience.InstanceLock():
+            try:
+                initialize_knowledge()
+            except (OSError, UnicodeError, ValueError):
+                log.error("بارگذاری دانش‌نامه ناموفق بود؛ ربات بدون منبع درست شروع نمی‌شود.")
+                raise SystemExit(1) from None
             status = resilience.health_check(
                 Path(__file__).resolve().parent,
                 token_env="TELEGRAM_BOT_TOKEN",  # noqa: S106

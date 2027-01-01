@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from amoozesh_bot.config import BotSettings, QuotaSettings, load_settings
+from amoozesh_bot.config import BotSettings, LLMProviderSettings, QuotaSettings, load_settings
 
 
 def test_default_settings_load(monkeypatch):
@@ -14,6 +14,10 @@ def test_default_settings_load(monkeypatch):
     assert isinstance(settings, BotSettings)
     assert settings.telegram.token == "123:abc"
     assert settings.retrieval.max_context_chars == 4000
+
+
+def test_default_model_is_gemma3_4b():
+    assert LLMProviderSettings().model_name == "gemma3:4b"
 
 
 def test_missing_token_raises(monkeypatch):

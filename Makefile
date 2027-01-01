@@ -10,18 +10,18 @@ test:
 	pytest tests -v --cov-fail-under=70
 
 lint:
-	ruff check *.py src tests scripts
-	ruff format --check *.py src tests scripts
+	ruff check *.py src tests scripts knowledge/drive_rag.py
+	ruff format --check *.py src tests scripts knowledge/drive_rag.py
 
 type-check:
 	mypy src
 
 sec:
-	bandit -r src -q
+	bandit -q -r src knowledge/drive_rag.py scripts/sync_drive_knowledge.py
 
 format:
-	ruff check --fix src tests scripts
-	ruff format src tests scripts
+	ruff check --fix src tests scripts knowledge/drive_rag.py
+	ruff format src tests scripts knowledge/drive_rag.py
 
 verify:
 	python scripts/verify_imports.py

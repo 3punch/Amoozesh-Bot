@@ -21,6 +21,7 @@ dependencies = [
     "openpyxl==3.1.2",
     "pypdf==4.2.0",
     "requests==2.31.0",
+    "google-auth==2.40.3",
     "pydantic==2.7.3",
     "python-dotenv==1.0.1",
 ]
@@ -30,6 +31,7 @@ dev = [
     "pytest>=8.0,<10",
     "pytest-asyncio>=0.23,<2",
     "pytest-cov>=4.0,<8",
+    "PyYAML>=6,<7",
     "mypy>=1.9,<2",
     "pandas-stubs>=2.2.2.240807,<3",
     "ruff>=0.6,<1",

@@ -99,20 +99,29 @@ def health_check(
     else:
         checks["token"] = True
 
-    required = ("courses.xlsx", "professors.txt", "knowledge_base.txt", "curriculum.pdf")
-    checks["data_files"] = all(
-        (base / f).is_file() and (base / f).stat().st_size > 50 for f in required
-    )
-
-    idx = base / "knowledge_index.json"
-    if idx.is_file():
+    if os.getenv("KNOWLEDGE_SOURCE", "legacy").strip().lower() == "drive":
+        document = Path(os.getenv("DRIVE_KNOWLEDGE_PATH", ".state/drive_knowledge.txt"))
+        if not document.is_absolute():
+            document = base / document
         try:
-            obj = json.loads(idx.read_text(encoding="utf-8"))
-            checks["knowledge_index"] = isinstance(obj, dict) and obj.get("schema_version") == 2
-        except (OSError, ValueError):
-            checks["knowledge_index"] = False
+            checks["data_files"] = document.is_file() and document.stat().st_size > 0
+        except OSError:
+            checks["data_files"] = False
+        checks["knowledge_index"] = True  # در این حالت از ایندکس قدیمی استفاده نمی‌شود.
     else:
-        checks["knowledge_index"] = True  # اختیاری
+        required = ("courses.xlsx", "professors.txt", "knowledge_base.txt", "curriculum.pdf")
+        checks["data_files"] = all(
+            (base / f).is_file() and (base / f).stat().st_size > 50 for f in required
+        )
+        idx = base / "knowledge_index.json"
+        if idx.is_file():
+            try:
+                obj = json.loads(idx.read_text(encoding="utf-8"))
+                checks["knowledge_index"] = isinstance(obj, dict) and obj.get("schema_version") == 2
+            except (OSError, ValueError):
+                checks["knowledge_index"] = False
+        else:
+            checks["knowledge_index"] = True  # اختیاری
 
     try:
         checks["disk_space"] = shutil.disk_usage(base).free > 100 * 1024 * 1024
